@@ -1,7 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { Config, normalizeConfig, resolveConfig } from '../lib/config.js'
+import {
+  Config,
+  DEFAULT_INSTANCE_ID,
+  InstanceConfig,
+  isLoopbackUrl,
+  listInstances,
+  normalizeConfig,
+  resolveConfig,
+  resolveInstance,
+} from '../lib/config.js'
 
 /** 模拟 loader：校验 schema 后再解引用 volatile 字段，最后规范化。 */
 const load = (value) => normalizeConfig(resolveConfig(Config(value)))
@@ -11,6 +20,9 @@ test('Config 默认值完整且符合预期', () => {
   assert.equal(config.baseUrl, 'http://127.0.0.1:8188')
   assert.equal(config.apiKey, '')
   assert.equal(config.apiKeyHeader, true)
+  assert.equal(config.allowRemote, false)
+  assert.deepEqual(config.instances, [])
+  assert.equal(config.defaultInstance.id, DEFAULT_INSTANCE_ID)
   assert.deepEqual(config.comfyuiDirs, [])
   assert.equal(config.comfyuiDir, '')
   assert.equal(config.dataDir, undefined)
@@ -33,6 +45,8 @@ test('Config schema 包含新字段与旧字段别名', () => {
     'baseUrl',
     'apiKey',
     'apiKeyHeader',
+    'allowRemote',
+    'instances',
     'comfyuiDirs',
     'comfyuiDir',
     'dataDir',
@@ -144,4 +158,80 @@ test('lib/index.js 不再定义自己的 Config（单一来源）', async () => 
   assert.match(source, /from '\.\/config\.js'/)
   assert.match(source, /export \{ Config \}/)
   assert.match(source, /normalizeConfig\(resolveConfig\(config\)\)/)
+})
+
+test('instances 规范化：去重、继承默认值、apiKeyEnv 与默认实例', () => {
+  process.env.COMFY_TEST_API_KEY = 'env-key'
+  try {
+    const config = load({
+      baseUrl: 'http://127.0.0.1:8188/',
+      apiKey: 'global-key',
+      apiKeyHeader: false,
+      allowRemote: false,
+      instances: [
+        { id: 'a', name: 'A 实例', baseUrl: 'http://127.0.0.1:9000/' },
+        { id: 'b', baseUrl: 'https://remote.example', apiKeyEnv: 'COMFY_TEST_API_KEY' },
+        { id: 'a', name: '重复实例' },
+        { id: '', name: '空 id' },
+      ],
+    })
+    assert.equal(config.baseUrl, 'http://127.0.0.1:8188')
+    assert.equal(config.defaultInstance.id, 'default')
+    assert.equal(config.defaultInstance.baseUrl, 'http://127.0.0.1:8188')
+    assert.equal(config.instances.length, 2)
+    assert.deepEqual(config.instances[0], {
+      id: 'a',
+      name: 'A 实例',
+      baseUrl: 'http://127.0.0.1:9000',
+      apiKey: 'global-key',
+      apiKeyEnv: '',
+      apiKeyHeader: false,
+      allowRemote: false,
+    })
+    assert.equal(config.instances[1].id, 'b')
+    assert.equal(config.instances[1].name, 'b')
+    assert.equal(config.instances[1].baseUrl, 'https://remote.example')
+    assert.equal(config.instances[1].apiKey, 'env-key')
+
+    const all = listInstances(config)
+    assert.deepEqual(all.map((item) => item.id), ['default', 'a', 'b'])
+    assert.equal(resolveInstance(config).id, 'default')
+    assert.equal(resolveInstance(config, 'b').apiKey, 'env-key')
+    assert.throws(() => resolveInstance(config, 'missing'), /未知 ComfyUI 实例/)
+  } finally {
+    delete process.env.COMFY_TEST_API_KEY
+  }
+})
+
+test('实例 apiKey 直接值优先于 apiKeyEnv，env 缺失时回退全局 apiKey', () => {
+  const config = load({
+    apiKey: 'global',
+    instances: [
+      { id: 'direct', baseUrl: 'http://127.0.0.1:9001', apiKey: 'direct-value', apiKeyEnv: 'COMFY_TEST_MISSING' },
+      { id: 'fallback', baseUrl: 'http://127.0.0.1:9002', apiKeyEnv: 'COMFY_TEST_MISSING' },
+    ],
+  })
+  assert.equal(resolveInstance(config, 'direct').apiKey, 'direct-value')
+  assert.equal(resolveInstance(config, 'fallback').apiKey, 'global')
+})
+
+test('isLoopbackUrl 识别本机地址，其他主机按远程处理', () => {
+  for (const url of [
+    'http://127.0.0.1:8188',
+    'http://127.1.2.3:8188',
+    'http://localhost:8188',
+    'http://[::1]:8188',
+    'http://[0:0:0:0:0:0:0:1]:8188',
+  ]) {
+    assert.equal(isLoopbackUrl(url), true, url)
+  }
+  for (const url of ['https://comfy.example.com', 'http://192.168.1.10:8188', 'not-a-url', '']) {
+    assert.equal(isLoopbackUrl(url), false, url)
+  }
+})
+
+test('InstanceConfig schema 包含 id/name/baseUrl/apiKeyEnv/allowRemote', () => {
+  for (const key of ['id', 'name', 'baseUrl', 'apiKey', 'apiKeyEnv', 'apiKeyHeader', 'allowRemote']) {
+    assert.ok(Object.hasOwn(InstanceConfig.dict, key), `InstanceConfig 缺少字段 ${key}`)
+  }
 })

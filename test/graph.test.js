@@ -431,3 +431,122 @@ test('outputNodeTypes 从 object_info 收集输出节点类名', () => {
   ]), { SaveImage: def({}, {}, true), PreviewImage: def({}, {}, true), KSampler: def({}) })
   assert.deepEqual(types.sort(), ['PreviewImage', 'SaveImage'])
 })
+
+test('control_after_generate 的四个字符串与 true 都生成 synthetic，后续 widget 不丢', () => {
+  for (const value of ['fixed', 'randomize', 'increment', 'decrement', true]) {
+    const definition = def({ seed: ['INT', { control_after_generate: value }], text: ['STRING', {}] }, {}, true)
+    const result = convertGraphToApi(graph([node(1, 'SeedNode', [], [7, value, 'hello'])]), {
+      objectInfo: { SeedNode: definition },
+    })
+    assert.deepEqual(result.prompt['1'].inputs, { seed: 7, text: 'hello' })
+    assert.deepEqual(result.warnings, [])
+  }
+})
+
+test('未知动态类型 COMFY_DYNAMICGROUP_V3 明确 warning，不静默丢', () => {
+  const unknown = def({ value: ['COMFY_DYNAMICGROUP_V3', { template: { required: { lora_name: [['a'], {}] } } }] }, {}, true)
+  const result = convertGraphToApi(graph([node(1, 'UnknownDynamic', [])]), {
+    objectInfo: { UnknownDynamic: unknown },
+  })
+
+  assert.equal(result.warnings.length, 1)
+  assert.match(result.warnings[0], /未支持的动态类型 COMFY_DYNAMICGROUP_V3/)
+})
+
+test('COMFY_MATCHTYPE_V3 作为通配连线插槽不产生未知动态 warning', () => {
+  const wildcard = def({ value: ['COMFY_MATCHTYPE_V3', { template: { allowed_types: '*' } }] }, {}, true)
+  const result = convertGraphToApi(graph([node(1, 'SwitchNode', [input('value', 'COMFY_MATCHTYPE_V3')])]), {
+    objectInfo: { SwitchNode: wildcard },
+  })
+  assert.deepEqual(result.warnings, [])
+})
+
+test('动态 combo 缺少 options 时明确 warning，不静默', () => {
+  const malformed = def({
+    filename_prefix: ['STRING', {}],
+    format: ['COMFY_DYNAMICCOMBO_V3', { options: [] }],
+  }, {}, true)
+  const result = convertGraphToApi(graph([node(1, 'SaveVideo', [], ['out', 'mp4'])]), {
+    objectInfo: { SaveVideo: malformed },
+  })
+
+  assert.equal(result.prompt['1'].inputs.format, 'mp4')
+  assert.ok(result.warnings.some((message) => message.includes('缺少 options 定义')))
+})
+
+test('COMFY_AUTOGROW_V3 缺少 template 时明确 warning，不崩溃', () => {
+  const malformed = def({ grow: ['COMFY_AUTOGROW_V3', {}], tail: ['STRING', {}] }, {}, true)
+  const result = convertGraphToApi(graph([node(1, 'GrowNode', [], ['tail-value'])]), {
+    objectInfo: { GrowNode: malformed },
+  })
+
+  assert.equal(result.prompt['1'].inputs.tail, 'tail-value')
+  assert.ok(result.warnings.some((message) => message.includes('缺少 template 定义')))
+})
+
+test('LoraManager 直接数组与 {loras:{__value__}} 变体都保留 loras', () => {
+  const loraManager = def({
+    model: ['MODEL'],
+    text: ['AUTOCOMPLETE_TEXT_LORAS', {}],
+    loras: ['LORAS', {}],
+  })
+  const variants = [
+    ['LoraLoaderLM', 'first', [{ lora: 'a.safetensors', strength: 0.8 }]],
+    ['Lora Loader (LoraManager)', 'second', { loras: { __value__: [{ lora: 'b.safetensors', strength: 0.4 }] } }],
+  ]
+  for (const [type, text, loras] of variants) {
+    const result = convertGraphToApi(graph([
+      node(1, type, [input('model', 'MODEL')], [{ version: 1, textWidgetName: 'text' }, text, loras]),
+      node(2, 'SaveImage', [input('images', 'IMAGE', { link: 1 })], ['out']),
+    ], [[1, 1, 0, 2, 0, 'MODEL']]), { objectInfo: { [type]: loraManager, SaveImage: saveImageInfo } })
+
+    assert.deepEqual(result.prompt['1'].inputs, {
+      text,
+      loras: Array.isArray(loras) ? loras : loras.loras.__value__,
+    })
+    assert.deepEqual(result.warnings, [])
+  }
+})
+
+test('rgthree Power Prompt - Simple 没有 insert_lora 时不会错位', () => {
+  const powerPrompt = def({
+    prompt: ['STRING', { multiline: true }],
+  }, {
+    opt_clip: ['CLIP'],
+    insert_embedding: [['e1', 'e2'], {}],
+    insert_saved: [['s1'], {}],
+  }, true)
+  const result = convertGraphToApi(graph([
+    node(1, 'Power Prompt - Simple (rgthree)', [widgetInput('prompt')], ['a prompt', 'embedA', 'savedA']),
+  ]), { objectInfo: { 'Power Prompt - Simple (rgthree)': powerPrompt } })
+
+  assert.deepEqual(result.prompt['1'].inputs, {
+    prompt: 'a prompt',
+    insert_embedding: 'embedA',
+    insert_saved: 'savedA',
+  })
+  assert.deepEqual(result.warnings, [])
+})
+
+test('大画布转换走 Map 索引，3000 节点链在 5 秒内完成', () => {
+  const chain = def({ value: ['INT', {}] })
+  const N = 3000
+  const nodes = []
+  const links = []
+  for (let id = 1; id <= N; id += 1) {
+    nodes.push(node(id, 'ChainNode', [input('value', 'INT', { link: id === 1 ? null : id - 1 })], [id]))
+    if (id > 1) links.push([id - 1, id - 1, 0, id, 0, 'INT'])
+  }
+  nodes.push(node(N + 1, 'SaveImage', [input('images', 'IMAGE', { link: N }), widgetInput('filename_prefix')], ['out']))
+  links.push([N, N, 0, N + 1, 0, 'INT'])
+
+  const start = performance.now()
+  const result = convertGraphToApi(graph(nodes, links), {
+    objectInfo: { ChainNode: chain, SaveImage: saveImageInfo },
+  })
+  const elapsed = performance.now() - start
+
+  assert.equal(Object.keys(result.prompt).length, N + 1)
+  assert.deepEqual(result.prompt[String(N + 1)].inputs, { images: [String(N), 0], filename_prefix: 'out' })
+  assert.ok(elapsed < 5000, `大画布转换耗时 ${elapsed.toFixed(0)}ms，超过 5000ms`)
+})

@@ -39,7 +39,7 @@ function collectTools(client, config) {
     config: () => config,
     toolTimeoutMs: 2_400_000,
   })
-  assert.equal(disposers.length, 7)
+  assert.equal(disposers.length, 8)
   return tools
 }
 

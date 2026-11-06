@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ComfyClient } from '../lib/comfy.js'
+import { ComfyClient, mediaTypeOf } from '../lib/comfy.js'
 import { normalizeConfig } from '../lib/config.js'
 
 const originalFetch = globalThis.fetch
@@ -272,4 +272,136 @@ test('非空但非法 JSON 给出清晰错误，不误报网络问题', async ()
   stubFetch(() => new Response('not-json', { status: 200 }))
   const client = new ComfyClient(() => makeConfig())
   await assert.rejects(() => client.request('/system_stats'), /无法解析的 JSON/)
+})
+
+// ── R-12 routePrefix / 请求错误 ────────────────────────────────────────────
+
+test('routePrefix 按 baseUrl 归属，baseUrl 变更后重置', async () => {
+  let baseUrl = 'http://server-a:8188'
+  const calls = stubFetch((url) => {
+    if (url.startsWith('http://server-a:8188') && !url.includes('/api/')) return new Response('not found', { status: 404 })
+    return jsonResponse({ ok: true })
+  })
+  const client = new ComfyClient(() => makeConfig({ baseUrl }))
+  await client.request('/system_stats')
+  assert.equal(calls[0].url, 'http://server-a:8188/system_stats')
+  assert.equal(calls[1].url, 'http://server-a:8188/api/system_stats')
+  assert.equal(client.routePrefix, '/api')
+
+  baseUrl = 'http://server-b:8188'
+  const before = calls.length
+  await client.request('/system_stats')
+  assert.equal(calls[before].url, 'http://server-b:8188/system_stats')
+  assert.equal(calls.length, before + 1)
+  assert.equal(client.routePrefix, '')
+})
+
+test('网络错误不重复请求 /api，错误信息带完整 URL', async () => {
+  const calls = stubFetch(() => {
+    throw new Error('ECONNREFUSED')
+  })
+  const client = new ComfyClient(() => makeConfig())
+  await assert.rejects(client.request('/queue'), (error) => {
+    assert.match(error.message, /http:\/\/127\.0\.0\.1:8188\/queue/)
+    assert.doesNotMatch(error.message, /\/api\/queue/)
+    return true
+  })
+  assert.equal(calls.length, 1)
+})
+
+test('HTTP 500 只请求一次，错误信息带完整 URL 和状态码', async () => {
+  const calls = stubFetch(() => new Response('boom', { status: 500 }))
+  const client = new ComfyClient(() => makeConfig())
+  await assert.rejects(client.request('/system_stats'), (error) => {
+    assert.match(error.message, /http:\/\/127\.0\.0\.1:8188\/system_stats/)
+    assert.match(error.message, /500/)
+    assert.equal(error.status, 500)
+    return true
+  })
+  assert.equal(calls.length, 1)
+})
+
+// ── R-13 models ───────────────────────────────────────────────────────────
+
+test('models：空目录返回 []，接口不可用抛 ModelDirectoryError', async () => {
+  stubFetch(() => jsonResponse([]))
+  const emptyClient = new ComfyClient(() => makeConfig())
+  assert.deepEqual(await emptyClient.models('checkpoints'), [])
+
+  stubFetch(() => new Response('not found', { status: 404 }))
+  const brokenClient = new ComfyClient(() => makeConfig())
+  await assert.rejects(brokenClient.models('checkpoints'), (error) => {
+    assert.equal(error.code, 'COMFY_MODELS_UNAVAILABLE')
+    assert.equal(error.folder, 'checkpoints')
+    assert.match(error.message, /读取模型目录「checkpoints」失败/)
+    return true
+  })
+})
+
+// ── R-18 waitForCompletion ────────────────────────────────────────────────
+
+test('waitForCompletion：连续断连尽快报“连不上”，不等到 runTimeout', async () => {
+  stubFetch(() => {
+    throw new Error('ECONNREFUSED')
+  })
+  const client = new ComfyClient(() => makeConfig({ pollIntervalMs: 100, runTimeoutMs: 60_000, requestTimeoutMs: 60_000 }))
+  const started = Date.now()
+  await assert.rejects(client.waitForCompletion('missing', { assumeExists: true }), /连不上 ComfyUI/)
+  assert.ok(Date.now() - started < 3000, '断连判定不应该拖到 runTimeout')
+})
+
+// ── R-34 localPathOf ──────────────────────────────────────────────────────
+
+test('localPathOf：统一 subfolder 的 / 与 \\，未知 type 抛错', () => {
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: ['C:\\ComfyUI\\ComfyUI'] }))
+  const fromSlash = client.localPathOf({ filename: 'x.png', subfolder: 'a/b\\c', type: 'temp' })
+  assert.equal(fromSlash, join(client.tempDir, 'a', 'b', 'c', 'x.png'))
+  assert.throws(() => client.localPathOf({ filename: 'x.png', type: 'weird' }), /未知的 ComfyUI 文件类型/)
+})
+
+// ── R-21/R-35 mediaTypeOf ────────────────────────────────────────────────
+
+test('mediaTypeOf 覆盖图片/视频/音频/文本', () => {
+  assert.equal(mediaTypeOf('a.gif'), 'image/gif')
+  assert.equal(mediaTypeOf('a.bmp'), 'image/bmp')
+  assert.equal(mediaTypeOf('a.webp'), 'image/webp')
+  assert.equal(mediaTypeOf('a.mp4'), 'video/mp4')
+  assert.equal(mediaTypeOf('a.mp3'), 'audio/mpeg')
+  assert.equal(mediaTypeOf('a.txt'), 'text/plain')
+})
+
+// ── R-17 listOutputs / listWorkflowFiles ─────────────────────────────────
+
+test('listOutputs：递归、type/filter 过滤与 limit/offset 分页', async (t) => {
+  const root = await makeTempDir(t)
+  const outputDir = join(root, 'output')
+  await mkdir(join(outputDir, 'sub'), { recursive: true })
+  await writeFile(join(outputDir, 'a.png'), 'a')
+  await writeFile(join(outputDir, 'sub', 'b.mp4'), 'b')
+  await writeFile(join(outputDir, 'c.wav'), 'c')
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [root] }))
+
+  const page = await client.listOutputs({ limit: 1, offset: 1 })
+  assert.equal(page.length, 1)
+  const videos = await client.listOutputs({ type: 'video' })
+  assert.deepEqual(videos.map((item) => item.filename), ['b.mp4'])
+  const filtered = await client.listOutputs({ filter: 'sub' })
+  assert.deepEqual(filtered.map((item) => item.filename), ['b.mp4'])
+  assert.equal((await client.listOutputs({ maxFiles: 2 })).length, 2)
+})
+
+test('listWorkflowFiles：maxDepth 限制递归深度且 filter 匹配子目录', async (t) => {
+  const root = await makeTempDir(t)
+  const workflowsDir = join(root, 'workflows')
+  await mkdir(join(workflowsDir, 'sub'), { recursive: true })
+  await writeFile(join(workflowsDir, 'root.json'), '{}')
+  await writeFile(join(workflowsDir, 'sub', 'nested.json'), '{}')
+  const client = new ComfyClient(() => makeConfig({ workflowsDir }))
+
+  const shallow = await client.listWorkflowFiles({ maxDepth: 0 })
+  assert.deepEqual(shallow.map((item) => item.name), ['root'])
+  const all = await client.listWorkflowFiles({ maxDepth: 1 })
+  assert.deepEqual(all.map((item) => item.name).sort(), ['root', 'sub/nested'])
+  const filtered = await client.listWorkflowFiles({ filter: 'sub/' })
+  assert.deepEqual(filtered.map((item) => item.name), ['sub/nested'])
 })

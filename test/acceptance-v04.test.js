@@ -490,7 +490,7 @@ test('acceptance: API nodeErrors 与无 promptId 分别返回 400/500', async ()
   })
 })
 
-test('acceptance: registerComfyRoutes 注册 4 个 API exact 路由加媒体路由', async () => {
+test('acceptance: registerComfyRoutes 注册 12 个 API exact 路由加媒体路由', async () => {
   await withTempDir(async (dir) => {
     const registrations = []
     const webServer = {
@@ -503,10 +503,24 @@ test('acceptance: registerComfyRoutes 注册 4 个 API exact 路由加媒体路�
       client: makeApiClient(),
       config: { dataDir: dir },
     })
-    assert.equal(disposers.length, 5)
+    assert.equal(disposers.length, 13)
     assert.deepEqual(
       registrations.map((item) => item.path),
-      ['/comfyui/api/workflows', '/comfyui/api/queue', '/comfyui/api/assets', '/comfyui/api/run', '/comfyui/media'],
+      [
+        '/comfyui/api/workflows',
+        '/comfyui/api/queue',
+        '/comfyui/api/assets',
+        '/comfyui/api/assets/delete',
+        '/comfyui/api/run',
+        '/comfyui/api/workflows/save',
+        '/comfyui/api/workflows/delete',
+        '/comfyui/api/workflows/export',
+        '/comfyui/api/skills',
+        '/comfyui/api/skills/read',
+        '/comfyui/api/skills/write',
+        '/comfyui/api/status',
+        '/comfyui/media',
+      ],
     )
     assert.ok(registrations.every((item) => item.kind === 'exact'))
   })
@@ -597,7 +611,7 @@ test('acceptance: client apply 同时注册 settings.section 与 shell.overlay',
 
 test('acceptance: package exports 与 dsh.client 元数据符合 v0.4 客户端约定', () => {
   const pkg = JSON.parse(readFileSync(packagePath, 'utf8'))
-  assert.equal(pkg.version, '0.4.0')
+  assert.equal(pkg.version, '0.5.0')
   assert.equal(pkg.exports['./client'], './lib/client.js')
   assert.deepEqual(pkg.dsh.client, {
     platform: 'web',
@@ -612,7 +626,7 @@ test('acceptance: package exports 与 dsh.client 元数据符合 v0.4 客户端�
 
 // ── 7 工具注册面回归 ──────────────────────────────────────────────────────
 
-test('acceptance: 注册 7 个工具，comfyui_show 仍保留旧语义并新增 list/delete action', () => {
+test('acceptance: 注册 8 个工具，comfyui_show 仍保留旧语义并新增 list/delete action', () => {
   const tools = []
   const sctx = {
     tools: {
@@ -627,10 +641,10 @@ test('acceptance: 注册 7 个工具，comfyui_show 仍保留旧语义并新增 
     config: () => ({ uploadRoots: [], comfyuiDirs: [] }),
     toolTimeoutMs: 2_400_000,
   })
-  assert.equal(disposers.length, 7)
+  assert.equal(disposers.length, 8)
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
-    ['comfyui_nodes', 'comfyui_queue', 'comfyui_run', 'comfyui_show', 'comfyui_skill', 'comfyui_status', 'comfyui_workflows'],
+    ['comfyui_batch', 'comfyui_nodes', 'comfyui_queue', 'comfyui_run', 'comfyui_show', 'comfyui_skill', 'comfyui_status', 'comfyui_workflows'],
   )
   const show = tools.find((tool) => tool.name === 'comfyui_show')
   assert.deepEqual(show.parameters.action.enum, ['latest', 'view', 'list', 'delete', 'upload'])

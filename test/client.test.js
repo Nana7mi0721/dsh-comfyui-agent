@@ -130,8 +130,8 @@ test('settings page component renders without JSX at module load time', () => {
       inject(_name, callback) {
         return callback()
       },
-      register(_config, component) {
-        registeredComponent = component
+      register(config, component) {
+        if (config.name === 'settings.section') registeredComponent = component
       },
     },
     remote: { settings: {} },
@@ -140,6 +140,27 @@ test('settings page component renders without JSX at module load time', () => {
   assert.equal(tree.type, 'div')
   assert.ok(Array.isArray(tree.children))
   assert.ok(tree.children.length > 0)
+})
+
+test('settings page renders v0.5 allowRemote and instances fields', () => {
+  const { entry } = loadClientEntry()
+  const module = entry.factory(() => createReactStub())
+  let registeredComponent
+  module.apply({
+    slots: {
+      inject(_name, callback) {
+        return callback()
+      },
+      register(config, component) {
+        if (config.name === 'settings.section') registeredComponent = component
+      },
+    },
+    remote: { settings: {} },
+  })
+  const serialized = JSON.stringify(registeredComponent())
+  assert.match(serialized, /多实例配置/)
+  assert.match(serialized, /允许访问远程实例/)
+  assert.match(serialized, /每行一个实例对象/)
 })
 
 test('package.json declares client export and dsh.client platform/injects', () => {

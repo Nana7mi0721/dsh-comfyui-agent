@@ -103,7 +103,7 @@ async function startHttpMock(handler) {
   }
 }
 
-/** 注册 7 个工具并返回 name→definition 的 Map。 */
+/** 注册 8 个工具并返回 name→definition 的 Map。 */
 function collectTools(client, config) {
   const tools = new Map()
   const sctx = {
@@ -119,7 +119,7 @@ function collectTools(client, config) {
     config: typeof config === 'function' ? config : () => config,
     toolTimeoutMs: 2_400_000,
   })
-  assert.equal(disposers.length, 7)
+  assert.equal(disposers.length, 8)
   return tools
 }
 
@@ -661,7 +661,7 @@ test('验收：comfyui_queue list/cancel/clear 对真实空 body 200 的请求�
 test('验收：7 个工具 schema 符合 dsh-tools DSL，执行结果不含 undefined', async () => {
   const fake = makeFakeClient()
   const tools = collectTools(fake, () => normalizeConfig({ baseUrl: 'http://127.0.0.1:8188' }))
-  assert.deepEqual([...tools.keys()].sort(), ['comfyui_nodes', 'comfyui_queue', 'comfyui_run', 'comfyui_show', 'comfyui_skill', 'comfyui_status', 'comfyui_workflows'])
+  assert.deepEqual([...tools.keys()].sort(), ['comfyui_batch', 'comfyui_nodes', 'comfyui_queue', 'comfyui_run', 'comfyui_show', 'comfyui_skill', 'comfyui_status', 'comfyui_workflows'])
 
   for (const [name, definition] of tools) {
     assert.equal(typeof definition.name, 'string', `${name}.name`)

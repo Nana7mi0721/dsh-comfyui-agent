@@ -322,19 +322,20 @@ function assertNoUndefined(value, path = 'value') {
   }
 }
 
-test('registerComfyUITools 注册 7 个工具，schema 合法，queue 工具参数只有三个', async () => {
+test('registerComfyUITools 注册 8 个工具，schema 合法，queue 工具参数只有三个', async () => {
   const client = makeClient(() => ({ queue_running: [], queue_pending: [] }))
   const registered = []
   const disposers = registerComfyUITools(
     { tools: { register: (definition) => { registered.push(definition); return () => {} } }, get: () => undefined },
     { client, config: () => ({ uploadRoots: [], comfyuiDirs: [] }) },
   )
-  assert.equal(disposers.length, 7)
+  assert.equal(disposers.length, 8)
   assert.deepEqual(registered.map((definition) => definition.name), [
     'comfyui_status',
     'comfyui_nodes',
     'comfyui_workflows',
     'comfyui_run',
+    'comfyui_batch',
     'comfyui_show',
     'comfyui_queue',
     'comfyui_skill',
@@ -346,7 +347,7 @@ test('registerComfyUITools 注册 7 个工具，schema 合法，queue 工具参�
     assertSchemaShape(definition.output.schema, `${definition.name}.output.schema`)
   }
   const queueDefinition = registered.find((definition) => definition.name === 'comfyui_queue')
-  assert.deepEqual(Object.keys(queueDefinition.parameters).sort(), ['action', 'limit', 'promptId'])
+  assert.deepEqual(Object.keys(queueDefinition.parameters).sort(), ['action', 'instance', 'limit', 'promptId'])
   assert.deepEqual(queueDefinition.parameters.action.enum, ['list', 'status', 'cancel', 'clear', 'history'])
   assert.equal(typeof queueDefinition.output.render, 'function')
 })

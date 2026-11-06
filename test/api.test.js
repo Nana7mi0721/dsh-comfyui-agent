@@ -73,6 +73,10 @@ async function withRuntime(fn) {
   const state = { lastPrompt: undefined }
   const queueCalls = []
   const client = {
+    base: 'http://127.0.0.1:8188',
+    async ping() {
+      return { ok: true, version: '0.4.0' }
+    },
     async listWorkflowFiles() {
       return [{ filename: 'canvas.json' }]
     },
@@ -143,6 +147,25 @@ test('GET assets 读取资产索引并支持过滤', async () => {
   })
 })
 
+test('POST assets/delete 从索引移除资产', async () => {
+  await withRuntime(async ({ dir, client }) => {
+    const store = new AssetStore(dir)
+    const record = await store.record({
+      promptId: 'p',
+      files: [{ filename: 'gone.png', subfolder: '', type: 'output', bytes: 3, kind: 'image' }],
+    })
+    const id = record[0].id
+    const handler = createApiHandler({ client, config: { dataDir: dir } })
+    const deleted = await call(handler, 'POST', '/comfyui/api/assets/delete', { id })
+    assert.equal(deleted.status, 200)
+    assert.equal(deleted.json.deleted, true)
+    assert.equal((await store.list()).length, 0)
+    const missing = await call(handler, 'POST', '/comfyui/api/assets/delete', { id })
+    assert.equal(missing.status, 404)
+    assert.equal(missing.json.error.code, 'asset_not_found')
+  })
+})
+
 test('POST run 按 workflowId+parameters 提交并随机化未指定种子', async () => {
   await withRuntime(async ({ dir, client, state }) => {
     const handler = createApiHandler({ client, config: { dataDir: dir } })
@@ -175,7 +198,120 @@ test('API 错误统一返回 JSON error，并支持未知工作流 404', async (
   })
 })
 
-test('registerComfyRoutes 注册 4 个 API exact 路由与媒体路由', () => {
+test('POST workflows/save 保存 API prompt 并自动判定格式', async () => {
+  await withRuntime(async ({ dir, client }) => {
+    const handler = createApiHandler({ client, config: { dataDir: dir } })
+    const saved = await call(handler, 'POST', '/comfyui/api/workflows/save', {
+      name: 'Panel Save',
+      description: 'from panel',
+      tags: ['ui', 'demo'],
+      workflow: API_WORKFLOW,
+    })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.json.name, 'Panel Save')
+    assert.equal(saved.json.format, 'api')
+    assert.deepEqual(saved.json.api, API_WORKFLOW)
+    assert.deepEqual(saved.json.tags, ['ui', 'demo'])
+
+    const listed = await call(handler, 'GET', '/comfyui/api/workflows')
+    assert.ok(listed.json.workflows.some((item) => item.id === saved.json.id))
+  })
+})
+
+test('POST workflows/save 保存画布 graph 自动判定 canvas', async () => {
+  await withRuntime(async ({ dir, client }) => {
+    const handler = createApiHandler({ client, config: { dataDir: dir } })
+    const saved = await call(handler, 'POST', '/comfyui/api/workflows/save', {
+      name: 'Panel Canvas',
+      workflow: { nodes: [], links: [] },
+    })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.json.format, 'canvas')
+    assert.deepEqual(saved.json.graph, { nodes: [], links: [] })
+  })
+})
+
+test('POST workflows/delete 与 GET workflows/export 往返', async () => {
+  await withRuntime(async ({ dir, client }) => {
+    const handler = createApiHandler({ client, config: { dataDir: dir } })
+    const exported = await call(handler, 'GET', '/comfyui/api/workflows/export?id=demo')
+    assert.equal(exported.status, 200)
+    assert.equal(exported.json.id, 'demo')
+    assert.deepEqual(exported.json.api, API_WORKFLOW)
+    assert.equal(exported.json.skill, null)
+
+    const deleted = await call(handler, 'POST', '/comfyui/api/workflows/delete', { id: 'demo' })
+    assert.equal(deleted.status, 200)
+    assert.equal(deleted.json.deleted, true)
+    const missing = await call(handler, 'GET', '/comfyui/api/workflows/export?id=demo')
+    assert.equal(missing.status, 404)
+    assert.equal(missing.json.error.code, 'workflow_not_found')
+  })
+})
+
+test('GET skills 列出技能包，POST skills/write 与 GET skills/read 往返', async () => {
+  await withRuntime(async ({ dir, client }) => {
+    const handler = createApiHandler({ client, config: { dataDir: dir } })
+    const created = await call(handler, 'POST', '/comfyui/api/skills/write', {
+      workflowId: 'demo',
+      path: 'SKILL.md',
+      content: '# Demo\n\n参数说明\n',
+    })
+    assert.equal(created.status, 200)
+    assert.equal(created.json.path, 'SKILL.md')
+    assert.ok(created.json.bytes > 0)
+
+    const list = await call(handler, 'GET', '/comfyui/api/skills')
+    assert.equal(list.status, 200)
+    assert.ok(Array.isArray(list.json))
+    assert.ok(list.json.some((item) => item.workflowId === 'demo'))
+
+    const read = await call(handler, 'GET', '/comfyui/api/skills/read?workflowId=demo&path=SKILL.md')
+    assert.equal(read.status, 200)
+    assert.equal(read.json.path, 'SKILL.md')
+    assert.match(read.json.content, /参数说明/)
+
+    const appended = await call(handler, 'POST', '/comfyui/api/skills/write', {
+      workflowId: 'demo',
+      path: 'SKILL.md',
+      content: '追加内容\n',
+      append: true,
+    })
+    assert.equal(appended.status, 200)
+    const read2 = await call(handler, 'GET', '/comfyui/api/skills/read?workflowId=demo&path=SKILL.md')
+    assert.match(read2.json.content, /追加内容/)
+  })
+})
+
+test('GET status 汇总连接、队列、资产与工作流计数', async () => {
+  await withRuntime(async ({ dir, client }) => {
+    await new AssetStore(dir).record({
+      promptId: 'status-p',
+      files: [{ filename: 'one.png', subfolder: '', type: 'output', bytes: 3, kind: 'image' }],
+    })
+    const handler = createApiHandler({ client, config: { dataDir: dir, baseUrl: 'http://127.0.0.1:8188' } })
+    const status = await call(handler, 'GET', '/comfyui/api/status')
+    assert.equal(status.status, 200)
+    assert.equal(status.json.connected, true)
+    assert.equal(status.json.version, '0.4.0')
+    assert.equal(status.json.baseUrl, 'http://127.0.0.1:8188')
+    assert.equal(status.json.queueRunning, 0)
+    assert.equal(status.json.queuePending, 0)
+    assert.equal(status.json.assets, 1)
+    assert.equal(status.json.workflows, 1)
+  })
+})
+
+test('技能接口拒绝路径穿越并保持 JSON 错误', async () => {
+  await withRuntime(async ({ dir, client }) => {
+    const handler = createApiHandler({ client, config: { dataDir: dir } })
+    const traversal = await call(handler, 'GET', '/comfyui/api/skills/read?workflowId=demo&path=../secret.txt')
+    assert.equal(traversal.status, 400)
+    assert.equal(traversal.json.error.code, 'skill_file_invalid')
+  })
+})
+
+test('registerComfyRoutes 注册全部 API exact 路由与媒体路由', () => {
   const registrations = []
   const webServer = {
     register(options) {
@@ -185,13 +321,26 @@ test('registerComfyRoutes 注册 4 个 API exact 路由与媒体路由', () => {
   }
   const disposers = registerComfyRoutes(webServer, {
     client: { request: async () => ({ queue_running: [], queue_pending: [] }) },
-    config: { dataDir: 'C:/tmp/dsh-comfyui-api-test' },
+    config: () => ({ dataDir: 'C:/tmp/dsh-comfyui-api-test' }),
   })
-  assert.equal(disposers.length, 5)
+  assert.equal(disposers.length, 13)
   assert.deepEqual(
-    registrations.slice(0, 4).map((item) => item.path),
-    ['/comfyui/api/workflows', '/comfyui/api/queue', '/comfyui/api/assets', '/comfyui/api/run'],
+    registrations.slice(0, 12).map((item) => item.path),
+    [
+      '/comfyui/api/workflows',
+      '/comfyui/api/queue',
+      '/comfyui/api/assets',
+      '/comfyui/api/assets/delete',
+      '/comfyui/api/run',
+      '/comfyui/api/workflows/save',
+      '/comfyui/api/workflows/delete',
+      '/comfyui/api/workflows/export',
+      '/comfyui/api/skills',
+      '/comfyui/api/skills/read',
+      '/comfyui/api/skills/write',
+      '/comfyui/api/status',
+    ],
   )
-  assert.equal(registrations[4].path, '/comfyui/media')
+  assert.equal(registrations[12].path, '/comfyui/media')
   assert.ok(registrations.every((item) => item.kind === 'exact'))
 })

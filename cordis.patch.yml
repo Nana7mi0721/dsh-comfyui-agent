@@ -10,6 +10,17 @@
         # 反代/鉴权插件要求时填写；错误信息与日志会自动脱敏
         apiKey: ''
         apiKeyHeader: true
+        # 是否允许连接非回环地址的 ComfyUI；默认 false，只允许本机
+        allowRemote: false
+        # 命名实例（可选）。旧 baseUrl/apiKey 始终是 id=default 的默认实例。
+        # 示例：
+        # instances:
+        #   - id: remote-1
+        #     name: 远程工作站
+        #     baseUrl: https://comfy.example.com
+        #     apiKeyEnv: COMFYUI_REMOTE_API_KEY
+        #     allowRemote: true
+        instances: []
         # 本机 ComfyUI 本体目录（可多个；含 output/ input/ user/ 的那一层）
         comfyuiDirs:
           - E:\ComfyUI\ComfyUI
