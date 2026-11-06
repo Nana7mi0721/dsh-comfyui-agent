@@ -1,19 +1,20 @@
 # dsh-comfyui-agent
 
-让 DeepSeek Harness 的 Agent 直接驱动你本机的 ComfyUI 干活：跑你画布里存好的工作流、用内置模板快速出图，产出的图片直接显示在对话里。
+让 DeepSeek Harness 的 Agent 直接驱动你本机的 ComfyUI 干活：跑你画布里存好的工作流、把常用工作流存进库并用命名参数调用、按技能包了解工作流用法，产出的图片直接显示在对话里。
 
 面向 **DSH 0.2.x**（`@deepseek-ai/dsh-tools` 0.2.2-rc.1 / cordis 4.x，兼容 >=0.2.0-rc.1）重写。社区的 `dsh-comfyui@0.5.4` 把 `@deepseek-ai/dsh-settings` 的 peer 范围锁在 `^0.1.x-alpha`，在 0.2.x 上被判为不兼容（预发布版本号只匹配同一 x.y.z），这个插件只做那条主链路，不依赖 `dsh-settings`，因此可以直接装。
 
-## 六个工具
+## 七个工具
 
 | 工具 | 作用 |
 | --- | --- |
 | `comfyui_status` | 探活：ComfyUI 版本、队列长度、路径、可用模型清单。**先跑它**确认连得上 |
 | `comfyui_nodes` | 搜节点类（`filter`）或查某个类的输入定义（`class`）。不确定某节点要什么输入时用它 |
-| `comfyui_workflows` | 看你保存的画布工作流：`action:"list"` 列出名字/节点数/输出节点；`action:"params"` 列出**可调参数**（按节点分组，带取值范围）；`action:"get"` 打印完整 API 工作流（诊断用，很费 token） |
-| `comfyui_run` | 真正跑图。三选一给 `file`（画布工作流名）/ `template`（`txt2img`、`img2img`）/ `workflow`（自己写的 API 工作流对象） |
+| `comfyui_workflows` | 工作流入口：`list` 列出画布工作流与**工作流库**；`params` 看可调参数（画布按 name、库按 id；同时给命名参数数组）；`get` 打印 API 工作流；`save` 把画布/API 工作流存进库（自动生成命名参数与技能包）；`export` / `delete` 管理库条目 |
+| `comfyui_run` | 真正跑图。四选一：`workflowId`（工作流库 id，推荐；用 `parameters` 按名字传参）/ `file`（画布工作流名）/ `template`（`txt2img`、`img2img`）/ `workflow`（自己写的 API 工作流对象） |
 | `comfyui_show` | `action:"latest"` 看最近产出（默认 6 张）、`action:"view"` 按文件名取、`action:"upload"` 把本地图片传进 ComfyUI 的 `input/`（img2img 要用） |
 | `comfyui_queue` | 队列与运行生命周期：`action:"list"` 看运行/等待；`status` 查 `prompt_id`（含 `wait:false` 提交的任务）；`cancel` 取消等待或中断运行；`clear` 清空等待队列；`history` 看最近完成/失败与产出文件 |
+| `comfyui_skill` | 读写工作流技能包：`list` 列出 SKILL.md 摘要；`read` 读 SKILL.md 并解除该工作流运行门禁；`write` / `append` / `mkdir` / `delete` 维护 references/assets 等资料 |
 
 典型对话：
 
@@ -24,6 +25,20 @@ Agent：comfyui_workflows {action:"params", name:"anima v2"}   → 看到节点 
        comfyui_run {file:"anima v2", inputs:{"765:709":{"value":20}}, savePrefix:"silver20"}
 ```
 
+## 工作流库与技能包（v0.3）
+
+v0.3 起可以把常用工作流存进**工作流库**，之后不再靠“记住画布文件名 + 节点 id”运行：
+
+```text
+comfyui_workflows {action:"save", name:"anima 银发", tags:"人物,anima", path:"E:/ComfyUI/.../anima v2.json"}
+comfyui_run {workflowId:"anima-银发", parameters:{prompt:"silver hair girl", steps:20, seed:123}}
+```
+
+- **工作流库**：默认存放在 `$DSH_HOME/data/dsh-comfyui-agent/workflows.json`（可用 `dataDir` 改）。`save` 会同时生成命名参数和 `skills/<id>/SKILL.md` 模板；`list` 同时列画布工作流与库条目。
+- **命名参数**：自动从工作流里识别提示词、宽高、步数、CFG、种子、采样器、加载模型等可调字段，名字稳定（`prompt` / `negative_prompt` / `width` / `height` / `steps` / `cfg` / `seed` 等）。`comfyui_workflows {action:"params", id:"..."}` 可查全部参数；`comfyui_run` 的 `parameters` 只接受这些名字，写错会直接报错并列出可用参数。
+- **技能包**：每个库工作流有 `skills/<id>/SKILL.md`，写清用途、参数表和运行示例；`references/`、`assets/` 可按需放参考资料。工作流默认 `requireSkill:true`，首次运行前必须 `comfyui_skill {action:"read", workflowId:"..."}`（三级披露：先看摘要，再读全文，最后按需读资料）。
+- **导入/导出**：`comfyui_workflows {action:"save", path:"..."}` 支持画布 JSON 与 API JSON；`{action:"export", id:"..."}` 返回完整记录，方便备份/迁移。
+
 ## 安装
 
 装到 `~/.dsh/profiles/desktop`。
@@ -32,7 +47,7 @@ Agent：comfyui_workflows {action:"params", name:"anima v2"}   → 看到节点 
 
 ```bash
 dsh plugin --profile desktop add \
-  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.2.0/dsh-comfyui-agent-0.2.0.tgz
+  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.3.0/dsh-comfyui-agent-0.3.0.tgz
 ```
 
 **方式 B（从源码打包，改代码时用）**：
@@ -40,7 +55,7 @@ dsh plugin --profile desktop add \
 ```bash
 # 1) 打包
 cd <这个目录>
-npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.2.0.tgz
+npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.3.0.tgz
 
 # 2) 装进 profile（desktop profile 只在应用运行时也能装，但装完必须重启）
 node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
@@ -50,12 +65,12 @@ node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
 # 4) 重新启动 DSH 桌面端
 ```
 
-装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.2.0`。
+装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.3.0`。
 
 **换版本时注意**：`add` 之前如果旧版本的 tgz 已经被删掉（含"上次用 `file:` 装、文件后来被移走"的情况），
 pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.1.0.tgz'`；先
 `dsh plugin --profile desktop remove dsh-comfyui-agent` 再 `add` 新的即可。另外 GitHub 直连在本机是间歇性的，
-`add` 报 `UND_ERR_DESTROYED` / `HEAD ... error` 时重试一次通常就过（本机实测第 1 次失败、重试成功后装成 0.2.0）。
+`add` 报 `UND_ERR_DESTROYED` / `HEAD ... error` 时重试一次通常就过（本机实测第 1 次失败、重试成功后装成 0.3.0）。
 
 ## 配置
 
@@ -68,6 +83,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 | `apiKeyHeader` | `true` | 是否发送 `Authorization: Bearer <apiKey>`；错误信息与日志会自动脱敏 |
 | `comfyuiDirs` | `[]` | 本机 ComfyUI 安装目录列表（多实例/整合包）；读 `output/`、`input/`、`user/default/workflows/` |
 | `comfyuiDir` | 空 | 旧版单目录别名，等价于 `comfyuiDirs[0]`（兼容旧配置） |
+| `dataDir` | 空 | 工作流库目录；空 = `$DSH_HOME/data/dsh-comfyui-agent`（Windows 为 `%USERPROFILE%\.dsh\data\dsh-comfyui-agent`） |
 | `workflowsDir` | 空 | 留空则用 `<comfyuiDirs[0]>/user/default/workflows`，不存在再试 `<comfyuiDirs[0]>/workflows` |
 | `outputDir` / `inputDir` / `tempDir` | 空 | 留空由 `comfyuiDirs[0]` 推断；本地/远程目录不一致时手动指定 |
 | `requestTimeoutMs` | 120000 | 单次 HTTP 请求超时（旧字段 `timeoutMs` 仍兼容） |
@@ -96,7 +112,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 
 - **产出清单给的是本机绝对路径，且按 `type` 分目录**：`SaveImage` 落在 `ComfyUI/output/`，`PreviewImage` 落在 `ComfyUI/temp/`（不要一律按 output 拼，那样给出的路径打不开）。
 - **同一张图只回显一次**：工作流里常见 `SaveImage` + `PreviewImage` 各写一份（如 `anima v2 ttp` 的 `#46` 与 `#896`），内容相同就合并报告，并注明「有 N 个产出与上面某张图内容完全相同」。判据是附件 id —— DSH 的附件库是**内容寻址**的，所以 id 相同即内容相同。
-- **`params` 只喂内置模板**：`file` / `workflow` 运行时给 `params` 会得到一条明确提示（不静默忽略）；要改参数请用 `inputs` 按节点 id 覆盖，例如 `inputs:{"76":{"seed":123456}}`（节点 id 见 `comfyui_workflows { action:"params" }`）。`savePrefix` 同样只对 `txt2img` / `img2img` 生效。
+- **`params` 只喂内置模板**：`workflowId` / `file` / `workflow` 运行时给 `params` 会得到明确提示（不静默忽略）；库工作流请用 `parameters` 按名字传参，画布/inline workflow 请用 `inputs` 按节点 id 覆盖，例如 `inputs:{"76":{"seed":123456}}`（节点 id 见 `comfyui_workflows { action:"params" }`）。`savePrefix` 同样只对 `txt2img` / `img2img` 生效。
 - **`params.image` 容错**：`input:xxx.png` / `input：xxx.png`（全角冒号）/ `[input]xxx.png` / 带引号都会自动洗成 `xxx.png`；如果这张图不在 `ComfyUI/input/` 里，会**在提交前**报错并提示先用 `comfyui_show { action:"upload" }` 上传，而不是等 ComfyUI 回一句 `Invalid image file`。
 - **种子照实回报**：`seed` 显式给了就是给了（`0` 也算给了），回报里的种子等于真正提交的值；`randomizeSeed:false` 时用画布工作流里存的种子。
 - **回显上限**：默认最多把 4 张图带回对话（`maxImages` 可调，上限 12）；显式给 `0` 就是「只给文件路径、不回显图」（不会被当成没给而回落到 4）。超出时会在回复里说明「这次产出 N 张图，只回显了 M 张」并列出其余路径。
@@ -116,7 +132,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 - `comfyui_status` 报连不上：确认 `绘世启动器` 已经点了「一键启动」，控制台里出现 `To see the GUI go to: http://127.0.0.1:8188`。
 - 提交被拒并提示 `required_input_missing`：说明某个节点的必填输入没解析出来（常见于 bypass 链的中间节点），看工具回复里的 `warnings`，用 `comfyui_nodes {class:"…"}` 查该节点真正要什么输入。
 - 找不到模型：`comfyui_status` 会列 `checkpoints`/`diffusion_models`/`text_encoders`/`vae`；本机没有 checkpoints，走的是 `UNETLoader + CLIPLoader + VAELoader` 路线。
-- 工具没出现在对话里：看启动日志里有没有 `comfyui-agent: 已注册 6 个工具`。注册期抛错会让 6 个工具**全部**消失（cordis 只把这个插件标记为失败，不会影响其他插件）。
+- 工具没出现在对话里：看启动日志里有没有 `comfyui-agent: 已注册 7 个工具`。注册期抛错会让 7 个工具**全部**消失（cordis 只把这个插件标记为失败，不会影响其他插件）。
 
 ## 维护须知（改代码前必读）
 
@@ -124,7 +140,7 @@ DSH 0.2.0-rc.2 的 `@deepseek-ai/dsh-tools` 对工具定义做**严格校验**�
 
 1. **`output.schema` 的根节点不能有 `required`**（`items`、`oneOf` 分支同理）。
    只有「属性」节点才允许 `required: true`，它表示该属性在父对象里必填。
-   违规原文：`JsonSchemaError: unsupported JSON schema: schema.required is not supported by the value schema DSL`（注册期抛，6 个工具全注册不上）。
+   违规原文：`JsonSchemaError: unsupported JSON schema: schema.required is not supported by the value schema DSL`（注册期抛，7 个工具全注册不上）。
 2. **工具返回值必须是 lossless JSON**：对象里不能出现值为 `undefined` 的键。
    违规原文：`ToolOutputError: "value" must be a lossless JSON object`（每次调用都报错）。
    本插件在 `lib/tools.js` 用 `defineJsonTool()` 包住 `defineTool()`，返回前统一 `prune()` 掉 `undefined` 键。
@@ -134,10 +150,10 @@ DSH 0.2.0-rc.2 的 `@deepseek-ai/dsh-tools` 对工具定义做**严格校验**�
 
 ```bash
 mkdir -p /tmp/realtools && cd /tmp/realtools
-npm i @deepseek-ai/dsh-tools@0.2.0-rc.2
+npm i @deepseek-ai/dsh-tools@0.2.2-rc.1
 mkdir -p node_modules/dsh-comfyui-agent
 cp -r <这个目录>/lib <这个目录>/package.json node_modules/dsh-comfyui-agent/
-node check.mjs   # 真 defineTool 注册 6 个工具
+node check.mjs   # 真 defineTool 注册 7 个工具
 node run.mjs all # 真跑 execute + 真 validateJsonSchemaValue 校验返回值 + render
 ```
 
@@ -166,7 +182,7 @@ node run.mjs all # 真跑 execute + 真 validateJsonSchemaValue 校验返回值 
 ## 开发与测试
 
 ```bash
-npm test          # node --test test/*.test.js（91 个用例：转换内核、配置/鉴权、队列、验收）
+npm test          # node --test test/*.test.js（117 个用例：转换内核、配置/鉴权、队列、工作流库/技能包、验收）
 node --check lib/*.js
 ```
 
@@ -180,7 +196,10 @@ lib/                 插件源码（纯 ESM，无构建步骤）
   config.js          唯一配置 schema / 解析与规范化
   runtime.js         队列服务（list/status/cancel/clear/history）
   errors.js          ComfyUI 错误 → 可操作中文建议
-  tools.js           6 个工具的定义与执行
+  tools.js           7 个工具的定义与执行
+  store.js           工作流库（workflows.json 原子写）
+  params.js          命名参数识别、schema 生成与写回
+  skillpack.js       技能包读写与路径防护
   comfy.js           ComfyUI HTTP 客户端（提交、轮询、取图、上传）
   graph.js           画布工作流（UI 格式）→ API 工作流转换器
   templates.js       内置 txt2img / img2img 模板

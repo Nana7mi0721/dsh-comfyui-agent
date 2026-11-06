@@ -13,6 +13,8 @@
         # 本机 ComfyUI 本体目录（可多个；含 output/ input/ user/ 的那一层）
         comfyuiDirs:
           - E:\ComfyUI\ComfyUI
+        # 工作流库目录；留空 = $DSH_HOME/data/dsh-comfyui-agent
+        dataDir: ''
         # 留空 = 自动用 <comfyuiDirs[0]>/user/default/workflows
         workflowsDir: ''
         # 单独一次 HTTP 请求的超时（毫秒）

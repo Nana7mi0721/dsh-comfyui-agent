@@ -322,14 +322,14 @@ function assertNoUndefined(value, path = 'value') {
   }
 }
 
-test('registerComfyUITools 注册 6 个工具，schema 合法，queue 工具参数只有三个', async () => {
+test('registerComfyUITools 注册 7 个工具，schema 合法，queue 工具参数只有三个', async () => {
   const client = makeClient(() => ({ queue_running: [], queue_pending: [] }))
   const registered = []
   const disposers = registerComfyUITools(
     { tools: { register: (definition) => { registered.push(definition); return () => {} } }, get: () => undefined },
     { client, config: () => ({ uploadRoots: [], comfyuiDirs: [] }) },
   )
-  assert.equal(disposers.length, 6)
+  assert.equal(disposers.length, 7)
   assert.deepEqual(registered.map((definition) => definition.name), [
     'comfyui_status',
     'comfyui_nodes',
@@ -337,6 +337,7 @@ test('registerComfyUITools 注册 6 个工具，schema 合法，queue 工具参�
     'comfyui_run',
     'comfyui_show',
     'comfyui_queue',
+    'comfyui_skill',
   ])
   for (const definition of registered) {
     assert.equal(typeof definition.description, 'string')
