@@ -1,0 +1,275 @@
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ComfyClient } from '../lib/comfy.js'
+import { normalizeConfig } from '../lib/config.js'
+
+const originalFetch = globalThis.fetch
+before(() => {
+  globalThis.fetch = originalFetch
+})
+after(() => {
+  globalThis.fetch = originalFetch
+})
+
+/** 构造一个规范化后的客户端配置。 */
+const makeConfig = (overrides = {}) => normalizeConfig({ baseUrl: 'http://127.0.0.1:8188', ...overrides })
+
+/** JSON 响应。 */
+const jsonResponse = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
+
+/**
+ * 替换全局 fetch 并记录每次调用。
+ * @param {(url: string, init: any, calls: Array<any>) => any} impl - 响应实现。
+ * @returns {Array<{ url: string, init: any }>} 调用记录。
+ */
+function stubFetch(impl) {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init })
+    return await impl(String(url), init, calls)
+  }
+  return calls
+}
+
+/** 建一个临时目录，测试结束自动删。 */
+async function makeTempDir(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-comfy-test-'))
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+  return dir
+}
+
+// ── 鉴权 ────────────────────────────────────────────────────────────────────
+
+test('apiKey 非空且 apiKeyHeader=true 时带 Authorization: Bearer', async () => {
+  const calls = stubFetch(() => jsonResponse({ ok: true }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-test-secret', apiKeyHeader: true }))
+  await client.request('/system_stats')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'http://127.0.0.1:8188/system_stats')
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-test-secret')
+})
+
+test('apiKey 为空时不带 Authorization', async () => {
+  const calls = stubFetch(() => jsonResponse({ ok: true }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: '' }))
+  await client.request('/system_stats')
+  assert.equal(calls[0].init.headers?.Authorization, undefined)
+})
+
+test('apiKeyHeader=false 时不带 Authorization', async () => {
+  const calls = stubFetch(() => jsonResponse({ ok: true }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-test-secret', apiKeyHeader: false }))
+  await client.request('/system_stats')
+  assert.equal(calls[0].init.headers?.Authorization, undefined)
+})
+
+test('调用方显式给的 Authorization 不被覆盖', async () => {
+  const calls = stubFetch(() => jsonResponse({ ok: true }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-test-secret' }))
+  await client.request('/system_stats', { headers: { authorization: 'Custom xyz' } })
+  assert.equal(calls[0].init.headers.authorization, 'Custom xyz')
+  assert.equal(calls[0].init.headers.Authorization, undefined)
+})
+
+test('uploadImage 走 FormData 时同样带 Authorization，且不手写 content-type', async () => {
+  const calls = stubFetch(() => jsonResponse({ name: 'x.png', subfolder: '', type: 'input' }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-test-secret' }))
+  await client.uploadImage({ data: new Uint8Array([1, 2, 3]), filename: 'x.png' })
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-test-secret')
+  assert.equal(calls[0].init.headers['content-type'], undefined)
+  assert.ok(calls[0].init.body instanceof FormData)
+})
+
+// ── 密钥不泄露 ──────────────────────────────────────────────────────────────
+
+test('HTTP 错误正文里出现 apiKey 时错误信息会脱敏', async () => {
+  stubFetch(() => new Response('server rejects token sk-secret-123', { status: 500 }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-secret-123' }))
+  await assert.rejects(client.request('/system_stats'), (error) => {
+    assert.ok(!String(error.message).includes('sk-secret-123'), '错误信息泄露了 apiKey')
+    assert.match(error.message, /\[REDACTED\]/)
+    return true
+  })
+})
+
+test('fetch 抛出的错误里出现 apiKey 时也会脱敏', async () => {
+  stubFetch(() => {
+    throw new Error('invalid header Bearer sk-secret-456')
+  })
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-secret-456' }))
+  await assert.rejects(client.request('/system_stats'), (error) => {
+    assert.ok(!String(error.message).includes('sk-secret-456'), '错误信息泄露了 apiKey')
+    return true
+  })
+})
+
+test('ping 失败信息同样不泄露 apiKey', async () => {
+  stubFetch(() => new Response('bad key sk-secret-789', { status: 401 }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-secret-789' }))
+  const result = await client.ping()
+  assert.equal(result.ok, false)
+  assert.ok(!String(result.error).includes('sk-secret-789'))
+})
+
+// ── 目录解析 ────────────────────────────────────────────────────────────────
+
+test('workflowsDir：显式配置优先（即使路径不存在）', () => {
+  const configured = join('D:\\Configured', 'flows')
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: ['D:\\ComfyUI\\ComfyUI'], workflowsDir: configured }))
+  assert.equal(client.workflowsDir, configured)
+})
+
+test('workflowsDir：回退到 user/default/workflows，其次 workflows', async (t) => {
+  const root = await makeTempDir(t)
+  const comfyDir = join(root, 'ComfyUI')
+  const userWorkflows = join(comfyDir, 'user', 'default', 'workflows')
+  await mkdir(userWorkflows, { recursive: true })
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir] }))
+  assert.equal(client.workflowsDir, userWorkflows)
+
+  const root2 = await makeTempDir(t)
+  const comfyDir2 = join(root2, 'ComfyUI')
+  const workflows = join(comfyDir2, 'workflows')
+  await mkdir(workflows, { recursive: true })
+  const client2 = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir2] }))
+  assert.equal(client2.workflowsDir, workflows)
+})
+
+test('outputDir/inputDir/tempDir：默认取 comfyuiDirs[0]，显式配置优先', () => {
+  const comfyDir = 'D:\\ComfyUI\\ComfyUI'
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir, 'E:\\Other'] }))
+  assert.equal(client.outputDir, join(comfyDir, 'output'))
+  assert.equal(client.inputDir, join(comfyDir, 'input'))
+  assert.equal(client.tempDir, join(comfyDir, 'temp'))
+
+  const overridden = new ComfyClient(() =>
+    makeConfig({ comfyuiDirs: [comfyDir], outputDir: 'X:\\out', inputDir: 'X:\\in', tempDir: 'X:\\tmp' }),
+  )
+  assert.equal(overridden.outputDir, 'X:\\out')
+  assert.equal(overridden.inputDir, 'X:\\in')
+  assert.equal(overridden.tempDir, 'X:\\tmp')
+})
+
+test('旧字段 comfyuiDir 单独使用时目录解析仍可用', () => {
+  const legacy = 'D:\\Legacy\\ComfyUI'
+  const client = new ComfyClient(() => ({ comfyuiDir: legacy }))
+  assert.deepEqual(client.comfyuiDirs, [legacy])
+  assert.equal(client.comfyuiDir, legacy)
+  assert.equal(client.outputDir, join(legacy, 'output'))
+})
+
+test('直接使用旧配置对象时 timeoutMs 仍作为 requestTimeoutMs 回退', () => {
+  const client = new ComfyClient(() => ({ baseUrl: 'http://127.0.0.1:8188', timeoutMs: 7000 }))
+  assert.equal(client.requestTimeoutMs, 7000)
+})
+
+// ── 上传边界 ────────────────────────────────────────────────────────────────
+
+test('assertUploadPath：uploadRoots 内允许、外拒绝', async (t) => {
+  const root = await makeTempDir(t)
+  const comfyDir = join(root, 'ComfyUI')
+  const inputDir = join(comfyDir, 'input')
+  const outsideDir = join(root, 'outside')
+  await mkdir(inputDir, { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  const okFile = join(inputDir, 'ok.png')
+  const outsideFile = join(outsideDir, 'secret.png')
+  await writeFile(okFile, 'ok')
+  await writeFile(outsideFile, 'secret')
+
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir] }))
+  assert.equal(await client.assertUploadPath(okFile), await realpath(okFile))
+  await assert.rejects(client.assertUploadPath(outsideFile), /不在允许的 uploadRoots/)
+})
+
+test('assertUploadPath：拒绝 .. 越界', async (t) => {
+  const root = await makeTempDir(t)
+  const comfyDir = join(root, 'ComfyUI')
+  const inputDir = join(comfyDir, 'input')
+  const outsideDir = join(root, 'outside')
+  await mkdir(inputDir, { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  const outsideFile = join(outsideDir, 'secret.png')
+  await writeFile(outsideFile, 'secret')
+  const traversal = join(inputDir, '..', '..', 'outside', 'secret.png')
+
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir] }))
+  await assert.rejects(client.assertUploadPath(traversal), /不在允许的 uploadRoots/)
+})
+
+test('assertUploadPath：自定义 uploadRoots 覆盖默认目录', async (t) => {
+  const root = await makeTempDir(t)
+  const comfyDir = join(root, 'ComfyUI')
+  const inputDir = join(comfyDir, 'input')
+  const allowedDir = join(root, 'allowed')
+  await mkdir(inputDir, { recursive: true })
+  await mkdir(allowedDir, { recursive: true })
+  const comfyFile = join(inputDir, 'comfy.png')
+  const allowedFile = join(allowedDir, 'allowed.png')
+  await writeFile(comfyFile, 'x')
+  await writeFile(allowedFile, 'x')
+
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir], uploadRoots: [allowedDir] }))
+  assert.equal(await client.assertUploadPath(allowedFile), await realpath(allowedFile))
+  await assert.rejects(client.assertUploadPath(comfyFile), /不在允许的 uploadRoots/)
+})
+
+test('assertUploadPath：uploadRoots 为空时默认允许 cwd', async (t) => {
+  const dir = await mkdtemp(join(process.cwd(), '.tmp-upload-'))
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+  const file = join(dir, 'cwd.png')
+  await writeFile(file, 'x')
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [] }))
+  assert.equal(await client.assertUploadPath(file), await realpath(file))
+})
+
+test('assertUploadPath：allowUpload=false 一律拒绝', async (t) => {
+  const root = await makeTempDir(t)
+  const comfyDir = join(root, 'ComfyUI')
+  const inputDir = join(comfyDir, 'input')
+  await mkdir(inputDir, { recursive: true })
+  const file = join(inputDir, 'ok.png')
+  await writeFile(file, 'x')
+
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir], allowUpload: false }))
+  await assert.rejects(client.assertUploadPath(file), /allowUpload=false/)
+})
+
+test('assertUploadPath：不存在的文件、目录、空路径都拒绝', async (t) => {
+  const root = await makeTempDir(t)
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [root] }))
+  await assert.rejects(client.assertUploadPath(join(root, 'missing.png')), /不存在或不可访问/)
+  await assert.rejects(client.assertUploadPath(root), /不是文件/)
+  await assert.rejects(client.assertUploadPath(''), /不能为空/)
+})
+
+// ── 空 body 200 ───────────────────────────────────────────────────────────
+
+test('POST 成功但 body 为空时返回 undefined，不误触发 /api 回退', async () => {
+  const calls = stubFetch(() => new Response(null, { status: 200 }))
+  const client = new ComfyClient(() => makeConfig())
+  const result = await client.request('/queue', { method: 'POST', body: { delete: ['p1'] } })
+  assert.equal(result, undefined)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, 'http://127.0.0.1:8188/queue')
+})
+
+test('POST /interrupt 空 body 200 也不报错', async () => {
+  const calls = stubFetch(() => new Response('', { status: 200 }))
+  const client = new ComfyClient(() => makeConfig())
+  await assert.doesNotReject(() => client.request('/interrupt', { method: 'POST', body: { prompt_id: 'p1' } }))
+  assert.equal(calls.length, 1)
+})
+
+test('非空但非法 JSON 给出清晰错误，不误报网络问题', async () => {
+  stubFetch(() => new Response('not-json', { status: 200 }))
+  const client = new ComfyClient(() => makeConfig())
+  await assert.rejects(() => client.request('/system_stats'), /无法解析的 JSON/)
+})

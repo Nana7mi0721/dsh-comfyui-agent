@@ -2,9 +2,9 @@
 
 让 DeepSeek Harness 的 Agent 直接驱动你本机的 ComfyUI 干活：跑你画布里存好的工作流、用内置模板快速出图，产出的图片直接显示在对话里。
 
-面向 **DSH 0.2.0-rc.2**（`@deepseek-ai/dsh-tools` 0.2.0-rc.2 / cordis 4.x）重写。社区的 `dsh-comfyui@0.5.4` 把 `@deepseek-ai/dsh-settings` 的 peer 范围锁在 `^0.1.x-alpha`，在 0.2.0-rc.2 上被判为不兼容（预发布版本号只匹配同一 x.y.z），这个插件只做那条主链路，不依赖 `dsh-settings`，因此可以直接装。
+面向 **DSH 0.2.x**（`@deepseek-ai/dsh-tools` 0.2.2-rc.1 / cordis 4.x，兼容 >=0.2.0-rc.1）重写。社区的 `dsh-comfyui@0.5.4` 把 `@deepseek-ai/dsh-settings` 的 peer 范围锁在 `^0.1.x-alpha`，在 0.2.x 上被判为不兼容（预发布版本号只匹配同一 x.y.z），这个插件只做那条主链路，不依赖 `dsh-settings`，因此可以直接装。
 
-## 五个工具
+## 六个工具
 
 | 工具 | 作用 |
 | --- | --- |
@@ -13,6 +13,7 @@
 | `comfyui_workflows` | 看你保存的画布工作流：`action:"list"` 列出名字/节点数/输出节点；`action:"params"` 列出**可调参数**（按节点分组，带取值范围）；`action:"get"` 打印完整 API 工作流（诊断用，很费 token） |
 | `comfyui_run` | 真正跑图。三选一给 `file`（画布工作流名）/ `template`（`txt2img`、`img2img`）/ `workflow`（自己写的 API 工作流对象） |
 | `comfyui_show` | `action:"latest"` 看最近产出（默认 6 张）、`action:"view"` 按文件名取、`action:"upload"` 把本地图片传进 ComfyUI 的 `input/`（img2img 要用） |
+| `comfyui_queue` | 队列与运行生命周期：`action:"list"` 看运行/等待；`status` 查 `prompt_id`（含 `wait:false` 提交的任务）；`cancel` 取消等待或中断运行；`clear` 清空等待队列；`history` 看最近完成/失败与产出文件 |
 
 典型对话：
 
@@ -31,7 +32,7 @@ Agent：comfyui_workflows {action:"params", name:"anima v2"}   → 看到节点 
 
 ```bash
 dsh plugin --profile desktop add \
-  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.1.3/dsh-comfyui-agent-0.1.3.tgz
+  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.2.0/dsh-comfyui-agent-0.2.0.tgz
 ```
 
 **方式 B（从源码打包，改代码时用）**：
@@ -39,7 +40,7 @@ dsh plugin --profile desktop add \
 ```bash
 # 1) 打包
 cd <这个目录>
-npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.1.3.tgz
+npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.2.0.tgz
 
 # 2) 装进 profile（desktop profile 只在应用运行时也能装，但装完必须重启）
 node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
@@ -49,12 +50,12 @@ node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
 # 4) 重新启动 DSH 桌面端
 ```
 
-装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.1.3`。
+装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.2.0`。
 
 **换版本时注意**：`add` 之前如果旧版本的 tgz 已经被删掉（含"上次用 `file:` 装、文件后来被移走"的情况），
 pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.1.0.tgz'`；先
 `dsh plugin --profile desktop remove dsh-comfyui-agent` 再 `add` 新的即可。另外 GitHub 直连在本机是间歇性的，
-`add` 报 `UND_ERR_DESTROYED` / `HEAD ... error` 时重试一次通常就过（本机实测第 1 次失败、重试成功后装成 0.1.3）。
+`add` 报 `UND_ERR_DESTROYED` / `HEAD ... error` 时重试一次通常就过（本机实测第 1 次失败、重试成功后装成 0.2.0）。
 
 ## 配置
 
@@ -63,12 +64,20 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `baseUrl` | `http://127.0.0.1:8188` | ComfyUI 地址。ComfyUI 核心默认只听 `127.0.0.1`，换机器要加 `--listen` |
-| `comfyuiDir` | `E:\ComfyUI\ComfyUI` | ComfyUI 本体目录（读 `output/`、`input/`、`user/default/workflows/`） |
-| `workflowsDir` | 空 | 留空则用 `<comfyuiDir>/user/default/workflows` |
-| `timeoutMs` | 120000 | 单次 HTTP 请求超时 |
-| `pollIntervalMs` | 1200 | 等运行结果时的轮询间隔 |
-| `runTimeoutMs` | 1800000 | 等一次运行跑完的上限（30 分钟） |
+| `apiKey` | 空 | 反代或鉴权插件要求的 API key；空串表示不带认证头 |
+| `apiKeyHeader` | `true` | 是否发送 `Authorization: Bearer <apiKey>`；错误信息与日志会自动脱敏 |
+| `comfyuiDirs` | `[]` | 本机 ComfyUI 安装目录列表（多实例/整合包）；读 `output/`、`input/`、`user/default/workflows/` |
+| `comfyuiDir` | 空 | 旧版单目录别名，等价于 `comfyuiDirs[0]`（兼容旧配置） |
+| `workflowsDir` | 空 | 留空则用 `<comfyuiDirs[0]>/user/default/workflows`，不存在再试 `<comfyuiDirs[0]>/workflows` |
+| `outputDir` / `inputDir` / `tempDir` | 空 | 留空由 `comfyuiDirs[0]` 推断；本地/远程目录不一致时手动指定 |
+| `requestTimeoutMs` | 120000 | 单次 HTTP 请求超时（旧字段 `timeoutMs` 仍兼容） |
+| `pollIntervalMs` | 1000 | 等运行结果时的轮询间隔 |
+| `runTimeoutMs` | 900000 | 等一次运行跑完的上限（15 分钟；视频工作流建议 `wait:false` 或调大） |
 | `toolTimeoutMs` | 2400000 | 单个工具调用的上限（40 分钟） |
+| `maxInlineImages` | 4 | 一次运行最多回显几张图（`maxImages` 工具参数可覆盖） |
+| `maxInlineImageBytes` | 15728640 | 单张图回显的字节上限（15 MB），超过只给路径 |
+| `allowUpload` | `true` | 是否允许 `comfyui_show upload` 上传本机文件 |
+| `uploadRoots` | `[]` | 允许上传的根目录；空 = ComfyUI 目录 + 当前工作目录，越界与 `..` 会被拒绝 |
 
 ## 工作原理
 
@@ -80,7 +89,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
   - 处理「动态 widget」：`AspectRatioAdvanced.ResolutionState`（一坨 JSON）、rgthree `Power Lora Loader` 的 `lora_N`、LoraManager 的 `loras`；
   - 展开后做**引用完整性检查**和**可达性剪枝**：只保留能回溯到输出节点的部分（ComfyUI 会校验 prompt 里每个节点的必填输入，散落的节点会让整次提交被拒）；
   - 转换结果里的 `warnings` / `skipped` 会附在工具回复里，不会静默丢参数。
-- **出图回显**：产出文件经 `/view?filename=…&subfolder=…&type=…` 按文件寻址取回（不依赖 `/history`），用 `ctx.get('attachments').saveImage()` 存成会话附件，再以 attachment 引用回给模型。
+- **出图回显**：产出文件经 `/view?filename=…&subfolder=…&type=…` 按文件寻址取回（不依赖 `/history`），用 `ctx.get('attachments').saveImages()` 存成会话附件（旧 `saveImage` 仅作回退），再以 attachment 引用回给模型。
 - **超时分开**：`requestTimeoutMs` 管单次 HTTP，`runTimeoutMs` 管一次运行跑完。视频类工作流建议 `wait:false`（只提交），再用 `resume:"<prompt_id>"` 收结果。
 
 ## 行为细节（实测）
@@ -96,18 +105,18 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 
 ## 已知边界
 
-- 本机 ComfyUI 0.35.1 + 48 个自定义节点包，实测 10 个画布工作流全部能转换成功（详见 `_research/`）。
+- 本机 ComfyUI 0.43.2 + 48 个自定义节点包，实测 10 个画布工作流全部能转换成功（详见 `_research/`）。
 - 纯前端节点（Note、Fast Muter、没有服务端实现的 rgthree 开关）会被跳过；它们**下游的连线**若因此断掉，会在 `warnings` 里说明。
 - 只有连到输出节点的分支会参与运行；被 skip 的节点会列在回复里。
 - 8 GB 显存（RTX 5060 Laptop）下别并发提交多个大工作流。
-- ComfyUI 核心无鉴权，插件默认识别本机地址；要连局域网机器请自己确认网络可信。
+- ComfyUI 核心无鉴权；插件已支持 `apiKey`/`apiKeyHeader` 对接反代或鉴权插件。要连局域网机器请自己确认网络可信。
 
 ## 排错
 
 - `comfyui_status` 报连不上：确认 `绘世启动器` 已经点了「一键启动」，控制台里出现 `To see the GUI go to: http://127.0.0.1:8188`。
 - 提交被拒并提示 `required_input_missing`：说明某个节点的必填输入没解析出来（常见于 bypass 链的中间节点），看工具回复里的 `warnings`，用 `comfyui_nodes {class:"…"}` 查该节点真正要什么输入。
 - 找不到模型：`comfyui_status` 会列 `checkpoints`/`diffusion_models`/`text_encoders`/`vae`；本机没有 checkpoints，走的是 `UNETLoader + CLIPLoader + VAELoader` 路线。
-- 工具没出现在对话里：看启动日志里有没有 `comfyui-agent: 已注册 5 个工具`。注册期抛错会让 5 个工具**全部**消失（cordis 只把这个插件标记为失败，不会影响其他插件）。
+- 工具没出现在对话里：看启动日志里有没有 `comfyui-agent: 已注册 6 个工具`。注册期抛错会让 6 个工具**全部**消失（cordis 只把这个插件标记为失败，不会影响其他插件）。
 
 ## 维护须知（改代码前必读）
 
@@ -115,7 +124,7 @@ DSH 0.2.0-rc.2 的 `@deepseek-ai/dsh-tools` 对工具定义做**严格校验**�
 
 1. **`output.schema` 的根节点不能有 `required`**（`items`、`oneOf` 分支同理）。
    只有「属性」节点才允许 `required: true`，它表示该属性在父对象里必填。
-   违规原文：`JsonSchemaError: unsupported JSON schema: schema.required is not supported by the value schema DSL`（注册期抛，5 个工具全注册不上）。
+   违规原文：`JsonSchemaError: unsupported JSON schema: schema.required is not supported by the value schema DSL`（注册期抛，6 个工具全注册不上）。
 2. **工具返回值必须是 lossless JSON**：对象里不能出现值为 `undefined` 的键。
    违规原文：`ToolOutputError: "value" must be a lossless JSON object`（每次调用都报错）。
    本插件在 `lib/tools.js` 用 `defineJsonTool()` 包住 `defineTool()`，返回前统一 `prune()` 掉 `undefined` 键。
@@ -128,18 +137,18 @@ mkdir -p /tmp/realtools && cd /tmp/realtools
 npm i @deepseek-ai/dsh-tools@0.2.0-rc.2
 mkdir -p node_modules/dsh-comfyui-agent
 cp -r <这个目录>/lib <这个目录>/package.json node_modules/dsh-comfyui-agent/
-node check.mjs   # 真 defineTool 注册 5 个工具
+node check.mjs   # 真 defineTool 注册 6 个工具
 node run.mjs all # 真跑 execute + 真 validateJsonSchemaValue 校验返回值 + render
 ```
 
 ### 三条踩过的坑（别重新踩）
 
 1. **不要对「自己刚提交的」`prompt_id` 做提交前硬判定。**
-   ComfyUI 0.35.1 里，缓存全命中的任务约 10ms 就跑完：item 已从 `/queue` 弹出、`/history` 条目却还没落盘，
+   ComfyUI 0.43.2 里，缓存全命中的任务约 10ms 就跑完：item 已从 `/queue` 弹出、`/history` 条目却还没落盘，
    这时两边都查不到。曾经用「先查存在性再轮询」的写法，导致**连续第二次同参运行**被误判成
    `找不到 prompt_id=…`。现在的做法是 `waitForCompletion(promptId, { assumeExists, graceChecks })`：
    严格判定只留给 `resume`（用户给的 id 可能是假的，要求秒失败）；自己提交的任务容忍连续 5 轮不可见后才报错。
-2. **`/history` 条目的形状**（ComfyUI 0.35.1）：
+2. **`/history` 条目的形状**（ComfyUI 0.43.x）：
    `{ [id]: { prompt: [number, id, promptDict, extra_data, outputs_to_execute], outputs, status, meta } }`，
    `status.status_str` 是 `success` / `error`，`status.messages` 是数组；
    `/queue` 则是 `{ queue_running: [[number, id, prompt, …]], queue_pending: [] }`。
@@ -154,13 +163,24 @@ node run.mjs all # 真跑 execute + 真 validateJsonSchemaValue 校验返回值 
   只能在真机上确认。
 - 测试台从磁盘重新加载源码，所以它才是改完代码后立刻可用的验证途径（真 DSH 要重启）。
 
+## 开发与测试
+
+```bash
+npm test          # node --test test/*.test.js（91 个用例：转换内核、配置/鉴权、队列、验收）
+node --check lib/*.js
+```
+
+测试不依赖真实 ComfyUI 或网络；新增/修改 `lib/graph.js` 时至少跑 `test/graph.test.js` 与 `test/acceptance.test.js`。
+
 ## 仓库结构
 
 ```
 lib/                 插件源码（纯 ESM，无构建步骤）
   index.js           入口：配置 → ComfyUI 客户端 → 工具注册（挂在 cordis fiber 上）
-  config.js          默认配置 / 路径推导
-  tools.js           5 个工具的定义与执行
+  config.js          唯一配置 schema / 解析与规范化
+  runtime.js         队列服务（list/status/cancel/clear/history）
+  errors.js          ComfyUI 错误 → 可操作中文建议
+  tools.js           6 个工具的定义与执行
   comfy.js           ComfyUI HTTP 客户端（提交、轮询、取图、上传）
   graph.js           画布工作流（UI 格式）→ API 工作流转换器
   templates.js       内置 txt2img / img2img 模板

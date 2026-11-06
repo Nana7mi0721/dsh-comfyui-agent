@@ -7,3 +7,8 @@ node_modules/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 本地调研 / 验收产物（不入库）
+temp/
+ComfyUI调研.pdf
+_pdf_text.txt

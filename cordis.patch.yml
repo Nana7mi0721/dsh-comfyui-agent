@@ -7,13 +7,20 @@
       name: dsh-comfyui-agent
       config:
         baseUrl: http://127.0.0.1:8188
-        # 本机 ComfyUI 本体目录（含 output/ input/ user/ 的那一层）
-        comfyuiDir: E:\ComfyUI\ComfyUI
-        # 留空 = 自动用 <comfyuiDir>/user/default/workflows
+        # 反代/鉴权插件要求时填写；错误信息与日志会自动脱敏
+        apiKey: ''
+        apiKeyHeader: true
+        # 本机 ComfyUI 本体目录（可多个；含 output/ input/ user/ 的那一层）
+        comfyuiDirs:
+          - E:\ComfyUI\ComfyUI
+        # 留空 = 自动用 <comfyuiDirs[0]>/user/default/workflows
         workflowsDir: ''
         # 单独一次 HTTP 请求的超时（毫秒）
-        timeoutMs: 120000
+        requestTimeoutMs: 120000
         # 等一次运行跑完的最长时间（毫秒）；视频类工作流请给 wait:false 或调大这里
         runTimeoutMs: 1800000
-        pollIntervalMs: 1200
+        pollIntervalMs: 1000
         toolTimeoutMs: 2400000
+        maxInlineImages: 4
+        allowUpload: true
+        uploadRoots: []
