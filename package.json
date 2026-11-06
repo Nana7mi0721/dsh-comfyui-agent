@@ -1,8 +1,8 @@
 {
   "name": "dsh-comfyui-agent",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "DeepSeek Harness 的 ComfyUI 插件：Agent 直接驱动本地或远程 ComfyUI，跑画布工作流或工作流库（命名参数 + 技能包），内置 txt2img/img2img 模板，出图直接回显在对话里，支持队列管理与错误诊断",
+  "description": "DeepSeek Harness 的 ComfyUI 插件：Agent 直接驱动本地或远程 ComfyUI，跑画布工作流或工作流库（命名参数 + 技能包），内置设置页、浮动工作台、资产索引与同源媒体代理，出图直接回显在对话里，支持队列管理与错误诊断",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -10,6 +10,7 @@
   },
   "exports": {
     ".": "./lib/index.js",
+    "./client": "./lib/client.js",
     "./lib/*": "./lib/*",
     "./package.json": "./package.json"
   },
@@ -36,6 +37,14 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
     }
   },
   "scripts": {

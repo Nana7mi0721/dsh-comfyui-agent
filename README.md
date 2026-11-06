@@ -1,8 +1,8 @@
 # dsh-comfyui-agent
 
-让 DeepSeek Harness 的 Agent 直接驱动你本机的 ComfyUI 干活：跑你画布里存好的工作流、把常用工作流存进库并用命名参数调用、按技能包了解工作流用法，产出的图片直接显示在对话里。
+让 DeepSeek Harness 的 Agent 直接驱动你本机的 ComfyUI 干活：跑你画布里存好的工作流、把常用工作流存进库并用命名参数调用、按技能包了解工作流用法，产出的图片直接显示在对话里；v0.4 还提供设置页、浮动工作台面板和同源媒体代理。
 
-面向 **DSH 0.2.x**（`@deepseek-ai/dsh-tools` 0.2.2-rc.1 / cordis 4.x，兼容 >=0.2.0-rc.1）重写。社区的 `dsh-comfyui@0.5.4` 把 `@deepseek-ai/dsh-settings` 的 peer 范围锁在 `^0.1.x-alpha`，在 0.2.x 上被判为不兼容（预发布版本号只匹配同一 x.y.z），这个插件只做那条主链路，不依赖 `dsh-settings`，因此可以直接装。
+面向 **DSH 0.2.x**（`@deepseek-ai/dsh-tools` 0.2.2-rc.1 / cordis 4.x，兼容 >=0.2.0-rc.1）重写。社区的 `dsh-comfyui@0.5.4` 把 `@deepseek-ai/dsh-settings` 的 peer 范围锁在 `^0.1.x-alpha`，在 0.2.x 上被判为不兼容（预发布版本号只匹配同一 x.y.z）。本插件不把 `dsh-settings` 当 npm peer 依赖；设置页通过宿主已有的 settings remote 读写配置。
 
 ## 七个工具
 
@@ -12,7 +12,7 @@
 | `comfyui_nodes` | 搜节点类（`filter`）或查某个类的输入定义（`class`）。不确定某节点要什么输入时用它 |
 | `comfyui_workflows` | 工作流入口：`list` 列出画布工作流与**工作流库**；`params` 看可调参数（画布按 name、库按 id；同时给命名参数数组）；`get` 打印 API 工作流；`save` 把画布/API 工作流存进库（自动生成命名参数与技能包）；`export` / `delete` 管理库条目 |
 | `comfyui_run` | 真正跑图。四选一：`workflowId`（工作流库 id，推荐；用 `parameters` 按名字传参）/ `file`（画布工作流名）/ `template`（`txt2img`、`img2img`）/ `workflow`（自己写的 API 工作流对象） |
-| `comfyui_show` | `action:"latest"` 看最近产出（默认 6 张）、`action:"view"` 按文件名取、`action:"upload"` 把本地图片传进 ComfyUI 的 `input/`（img2img 要用） |
+| `comfyui_show` | `action:"latest"` 看最近产出（默认 1 张，最多 8 张）、`action:"view"` 按文件名取、`action:"upload"` 把本地图片传进 ComfyUI 的 `input/`（img2img 要用）、`action:"list"` 列资产索引、`action:"delete"` 移出索引 |
 | `comfyui_queue` | 队列与运行生命周期：`action:"list"` 看运行/等待；`status` 查 `prompt_id`（含 `wait:false` 提交的任务）；`cancel` 取消等待或中断运行；`clear` 清空等待队列；`history` 看最近完成/失败与产出文件 |
 | `comfyui_skill` | 读写工作流技能包：`list` 列出 SKILL.md 摘要；`read` 读 SKILL.md 并解除该工作流运行门禁；`write` / `append` / `mkdir` / `delete` 维护 references/assets 等资料 |
 
@@ -39,6 +39,19 @@ comfyui_run {workflowId:"anima-银发", parameters:{prompt:"silver hair girl", s
 - **技能包**：每个库工作流有 `skills/<id>/SKILL.md`，写清用途、参数表和运行示例；`references/`、`assets/` 可按需放参考资料。工作流默认 `requireSkill:true`，首次运行前必须 `comfyui_skill {action:"read", workflowId:"..."}`（三级披露：先看摘要，再读全文，最后按需读资料）。
 - **导入/导出**：`comfyui_workflows {action:"save", path:"..."}` 支持画布 JSON 与 API JSON；`{action:"export", id:"..."}` 返回完整记录，方便备份/迁移。
 
+## 工作台（v0.4）
+
+v0.4 把常用操作搬进 DSH 客户端，仍然不让浏览器直接接触 ComfyUI：
+
+- **设置页**：DSH 设置 → ComfyUI。服务器地址、API key、ComfyUI 目录、工作流库目录、超时/回显/上传边界都能在界面里改；`apiKey` 是密码字段，留空表示不修改，写入走宿主 `settings` 服务（带 revision 冲突检测）。
+- **浮动工作台**：右下角「ComfyUI」按钮，三个页签：
+  - **工作流**：列出工作流库条目（名称、描述、参数数、格式），点「运行」提交 `{workflowId, parameters:{}}`；
+  - **队列**：每 2 秒刷新 running/pending，可取消单条或清空等待队列；
+  - **资产**：最近产出的缩略图/文件名/大小/时间，点击用系统浏览器打开。
+- **同源 API**：面板通过 `/comfyui/api/{workflows,queue,assets,run}` 与宿主通信；所有写操作都走 DSH 主进程。
+- **媒体代理**：`/comfyui/media?file=…&subfolder=…&type=…` 按文件名从 ComfyUI `/view` 取媒体（支持 Range/206），浏览器只看到 DSH 的同源地址；ComfyUI 重启或清空历史后旧结果仍能打开。
+- **资产索引**：每次 `comfyui_run` 完成后把产出记进 `$DSH_HOME/data/dsh-comfyui-agent/assets.json`（与工作流库同目录），`comfyui_show {action:"list"}` 可查；`delete` 只从索引移除，不删除 ComfyUI 本机文件。
+
 ## 安装
 
 装到 `~/.dsh/profiles/desktop`。
@@ -47,7 +60,7 @@ comfyui_run {workflowId:"anima-银发", parameters:{prompt:"silver hair girl", s
 
 ```bash
 dsh plugin --profile desktop add \
-  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.3.0/dsh-comfyui-agent-0.3.0.tgz
+  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.4.0/dsh-comfyui-agent-0.4.0.tgz
 ```
 
 **方式 B（从源码打包，改代码时用）**：
@@ -55,7 +68,7 @@ dsh plugin --profile desktop add \
 ```bash
 # 1) 打包
 cd <这个目录>
-npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.3.0.tgz
+npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.4.0.tgz
 
 # 2) 装进 profile（desktop profile 只在应用运行时也能装，但装完必须重启）
 node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
@@ -65,12 +78,12 @@ node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
 # 4) 重新启动 DSH 桌面端
 ```
 
-装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.3.0`。
+装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.4.0`。
 
 **换版本时注意**：`add` 之前如果旧版本的 tgz 已经被删掉（含"上次用 `file:` 装、文件后来被移走"的情况），
 pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.1.0.tgz'`；先
 `dsh plugin --profile desktop remove dsh-comfyui-agent` 再 `add` 新的即可。另外 GitHub 直连在本机是间歇性的，
-`add` 报 `UND_ERR_DESTROYED` / `HEAD ... error` 时重试一次通常就过（本机实测第 1 次失败、重试成功后装成 0.3.0）。
+`add` 报 `UND_ERR_DESTROYED` / `HEAD ... error` 时重试一次通常就过（本机实测第 1 次失败、重试成功后装成 0.4.0）。
 
 ## 配置
 
@@ -83,7 +96,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 | `apiKeyHeader` | `true` | 是否发送 `Authorization: Bearer <apiKey>`；错误信息与日志会自动脱敏 |
 | `comfyuiDirs` | `[]` | 本机 ComfyUI 安装目录列表（多实例/整合包）；读 `output/`、`input/`、`user/default/workflows/` |
 | `comfyuiDir` | 空 | 旧版单目录别名，等价于 `comfyuiDirs[0]`（兼容旧配置） |
-| `dataDir` | 空 | 工作流库目录；空 = `$DSH_HOME/data/dsh-comfyui-agent`（Windows 为 `%USERPROFILE%\.dsh\data\dsh-comfyui-agent`） |
+| `dataDir` | 空 | 工作流库与资产索引目录；空 = `$DSH_HOME/data/dsh-comfyui-agent`（Windows 为 `%USERPROFILE%\.dsh\data\dsh-comfyui-agent`） |
 | `workflowsDir` | 空 | 留空则用 `<comfyuiDirs[0]>/user/default/workflows`，不存在再试 `<comfyuiDirs[0]>/workflows` |
 | `outputDir` / `inputDir` / `tempDir` | 空 | 留空由 `comfyuiDirs[0]` 推断；本地/远程目录不一致时手动指定 |
 | `requestTimeoutMs` | 120000 | 单次 HTTP 请求超时（旧字段 `timeoutMs` 仍兼容） |
@@ -98,6 +111,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 ## 工作原理
 
 - **浏览器不直连 ComfyUI**：所有请求都走 DSH 主进程（Node）→ `http://127.0.0.1:8188`。这样跨源/CORS、密钥下发、混合内容都不存在。ComfyUI 核心默认也没开 CORS，所以这条路径是必须的。
+- **工作台也走同源 HTTP**：设置页读 `settings` remote，面板只 fetch `/comfyui/api/*`，图片/视频只引用 `/comfyui/media`；浏览器永远拿不到 ComfyUI 的 `baseUrl` 或 `apiKey`。
 - **画布工作流（UI 格式）→ API 工作流**是核心难点，转换器在 `lib/graph.js`：
   - 按 `object_info` 的输入顺序对齐 `widgets_values`，被连线覆盖的输入以 `links` 为准；
   - 展开子图（`definitions.subgraphs`，内部节点 id 变成 `父id:子id`）；
@@ -136,7 +150,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 
 ## 维护须知（改代码前必读）
 
-DSH 0.2.0-rc.2 的 `@deepseek-ai/dsh-tools` 对工具定义做**严格校验**，两条规则踩了就全废：
+DSH 0.2.x（当前 0.2.2-rc.1）的 `@deepseek-ai/dsh-tools` 对工具定义做**严格校验**，两条规则踩了就全废：
 
 1. **`output.schema` 的根节点不能有 `required`**（`items`、`oneOf` 分支同理）。
    只有「属性」节点才允许 `required: true`，它表示该属性在父对象里必填。
@@ -182,7 +196,7 @@ node run.mjs all # 真跑 execute + 真 validateJsonSchemaValue 校验返回值 
 ## 开发与测试
 
 ```bash
-npm test          # node --test test/*.test.js（117 个用例：转换内核、配置/鉴权、队列、工作流库/技能包、验收）
+npm test          # node --test test/*.test.js（转换内核、配置/鉴权、队列、工作流库/技能包、资产/媒体/API、客户端与验收）
 node --check lib/*.js
 ```
 
@@ -200,6 +214,10 @@ lib/                 插件源码（纯 ESM，无构建步骤）
   store.js           工作流库（workflows.json 原子写）
   params.js          命名参数识别、schema 生成与写回
   skillpack.js       技能包读写与路径防护
+  assets.js          资产索引（assets.json 原子写）
+  api.js             面板 HTTP API（workflows/queue/assets/run）
+  media.js           同源媒体代理（/comfyui/media，Range 流式）
+  client.js          DSH 客户端 bundle：设置页 + 浮动工作台面板
   comfy.js           ComfyUI HTTP 客户端（提交、轮询、取图、上传）
   graph.js           画布工作流（UI 格式）→ API 工作流转换器
   templates.js       内置 txt2img / img2img 模板
