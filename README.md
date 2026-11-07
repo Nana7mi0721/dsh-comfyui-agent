@@ -70,7 +70,7 @@ comfyui_run {workflowId:"anima-银发", parameters:{prompt:"silver hair girl", s
 
 ```bash
 dsh plugin --profile desktop add \
-  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.5.0/dsh-comfyui-agent-0.5.0.tgz
+  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.5.1/dsh-comfyui-agent-0.5.1.tgz
 ```
 
 **方式 B（从源码打包，改代码时用）**：
@@ -78,7 +78,7 @@ dsh plugin --profile desktop add \
 ```bash
 # 1) 打包
 cd <这个目录>
-npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.5.0.tgz
+npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.5.1.tgz
 
 # 2) 装进 profile（desktop profile 只在应用运行时也能装，但装完必须重启）
 node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
@@ -88,7 +88,7 @@ node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
 # 4) 重新启动 DSH 桌面端
 ```
 
-装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.5.0`。
+装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.5.1`。
 
 **换版本时注意**：`add` 之前如果旧版本的 tgz 已经被删掉（含"上次用 `file:` 装、文件后来被移走"的情况），
 pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.1.0.tgz'`；先

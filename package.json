@@ -1,6 +1,6 @@
 {
   "name": "dsh-comfyui-agent",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "DeepSeek Harness 的 ComfyUI 插件：Agent 直接驱动本地或远程多实例 ComfyUI，跑画布工作流或工作流库（命名参数 + 技能包 + 批量扫描），内置设置页、四页签工作台、资产索引与同源媒体代理，支持节点缺失诊断、队列管理与运行审计",
   "type": "module",
