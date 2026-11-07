@@ -30,7 +30,7 @@
         workflowsDir: ''
         # 单独一次 HTTP 请求的超时（毫秒）
         requestTimeoutMs: 120000
-        # 等一次运行跑完的最长时间（毫秒）；视频类工作流请给 wait:false 或调大这里
+        # 等一次运行跑完的最长时间（毫秒）；默认 900000（15 分钟），视频类工作流建议 wait:false 或调大这里（示例给到 30 分钟）
         runTimeoutMs: 1800000
         pollIntervalMs: 1000
         toolTimeoutMs: 2400000
