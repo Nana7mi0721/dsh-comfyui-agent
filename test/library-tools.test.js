@@ -158,8 +158,12 @@ test('comfyui_skill list 合并 requireSkill，write/append/mkdir/delete 可操�
     assert.equal(listed.skills[0].workflowId, 'skilldemo')
     assert.equal(listed.skills[0].requireSkill, true)
 
-    await skill.execute({ action: 'write', workflowId: 'skilldemo', path: 'references/notes.md', content: 'hello' })
-    await skill.execute({ action: 'append', workflowId: 'skilldemo', path: 'references/notes.md', content: '\nworld' })
+    const written = await skill.execute({ action: 'write', workflowId: 'skilldemo', path: 'references/notes.md', content: 'hello' })
+    assert.equal(written.path, 'references/notes.md')
+    assert.equal(written.bytes, 5)
+    const appended = await skill.execute({ action: 'append', workflowId: 'skilldemo', path: 'references/notes.md', content: '\nworld' })
+    assert.equal(appended.path, 'references/notes.md')
+    assert.equal(appended.bytes, 6)
     const read = await skill.execute({ action: 'read', workflowId: 'skilldemo', path: 'references/notes.md' })
     assert.equal(read.content, 'hello\nworld')
 

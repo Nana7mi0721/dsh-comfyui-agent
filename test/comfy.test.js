@@ -83,6 +83,9 @@ test('uploadImage 走 FormData 时同样带 Authorization，且不手写 content
   assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-test-secret')
   assert.equal(calls[0].init.headers['content-type'], undefined)
   assert.ok(calls[0].init.body instanceof FormData)
+  const uploaded = calls[0].init.body.get('image')
+  assert.equal(uploaded.name, 'x.png')
+  assert.equal(uploaded.type, 'image/png')
 })
 
 test('uploadImage 在任何调用路径都执行上传开关与大小上限', async () => {

@@ -5,7 +5,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerHooks } from 'node:module'
@@ -176,15 +176,22 @@ test('comfyui_show latest includeTemp 回退到 temp 目录', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'comfy-temp-'))
   try {
     await writeFile(join(dir, 'preview.png'), new Uint8Array([1, 2, 3]))
+    await mkdir(join(dir, 'nested'), { recursive: true })
+    await writeFile(join(dir, 'nested', 'deep.png'), new Uint8Array([4, 5, 6]))
+    const fetched = []
     const client = makeClient({
       async listOutputs() { return [] },
       tempDir: dir,
-      async fetchMedia() { return new Uint8Array([1, 2, 3]) },
+      async fetchMedia(file) {
+        fetched.push(file)
+        return new Uint8Array([1, 2, 3])
+      },
     })
     const tools = collectTools(client, { dataDir: undefined, comfyuiDir: 'C:/ComfyUI' })
-    const result = await tools.get('comfyui_show').execute({ action: 'latest', includeTemp: true })
-    assert.equal(result.files[0].filename, 'preview.png')
-    assert.equal(result.images.length, 1)
+    const result = await tools.get('comfyui_show').execute({ action: 'latest', includeTemp: true, count: 2 })
+    assert.ok(result.files.some((file) => file.filename === 'preview.png'))
+    assert.ok(fetched.some((file) => file.filename === 'deep.png' && file.subfolder === 'nested' && file.type === 'temp'))
+    assert.equal(result.images.length, 2)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

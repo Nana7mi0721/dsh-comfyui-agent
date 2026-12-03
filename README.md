@@ -154,6 +154,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 - 只有连到输出节点的分支会参与运行；被 skip 的节点会列在回复里。
 - 8 GB 显存（RTX 5060 Laptop）下别并发提交多个大工作流。
 - ComfyUI 核心无鉴权；插件已支持 `apiKey`/`apiKeyHeader` 对接反代或鉴权插件。要连局域网机器请自己确认网络可信。
+- 标准 WebSocket 无法附加 `Authorization` 头；远程实例带 API key 时不会建立进度连接，队列自动退回 HTTP 轮询，任务执行不受影响。
 
 ## 排错
 

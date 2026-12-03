@@ -72,7 +72,11 @@ test('ComfyProgress 连接 /ws 并跟踪 progress / executing / error', () => {
 test('ComfyProgress 支持 progress_state 与 HTTPS → WSS', () => {
   FakeWebSocket.instances.length = 0
   const tracker = new ComfyProgress(
-    { base: 'https://comfy.example.com/root/', clientId: 'secure' },
+    {
+      base: 'https://comfy.example.com/root/',
+      clientId: 'secure',
+      instance: { baseUrl: 'https://comfy.example.com', allowRemote: true },
+    },
     { WebSocketImpl: FakeWebSocket, reconnectMs: 60_000 },
   )
   tracker.ensureConnected()
@@ -93,6 +97,47 @@ test('ComfyProgress 支持 progress_state 与 HTTPS → WSS', () => {
   assert.equal(snapshot.queueRemaining, 3)
   assert.equal(snapshot.node, '2')
   tracker.close()
+})
+
+test('ComfyProgress 对远程实例执行 allowRemote 与 API key 门禁', () => {
+  FakeWebSocket.instances.length = 0
+  const denied = new ComfyProgress(
+    {
+      base: 'https://comfy.example.com',
+      clientId: 'denied',
+      instance: { baseUrl: 'https://comfy.example.com', allowRemote: false },
+    },
+    { WebSocketImpl: FakeWebSocket, reconnectMs: 60_000 },
+  )
+  assert.equal(denied.ensureConnected(), false)
+  assert.match(denied.lastError, /allowRemote:true/)
+  denied.close()
+
+  const keyed = new ComfyProgress(
+    {
+      base: 'https://comfy.example.com',
+      clientId: 'keyed',
+      instance: { baseUrl: 'https://comfy.example.com', allowRemote: true, apiKey: 'secret' },
+    },
+    { WebSocketImpl: FakeWebSocket, reconnectMs: 60_000 },
+  )
+  assert.equal(keyed.ensureConnected(), false)
+  assert.match(keyed.lastError, /API key/)
+  keyed.close()
+
+  assert.equal(FakeWebSocket.instances.length, 0)
+
+  const allowed = new ComfyProgress(
+    {
+      base: 'https://comfy.example.com',
+      clientId: 'allowed',
+      instance: { baseUrl: 'https://comfy.example.com', allowRemote: true },
+    },
+    { WebSocketImpl: FakeWebSocket, reconnectMs: 60_000 },
+  )
+  assert.equal(allowed.ensureConnected(), true)
+  assert.equal(FakeWebSocket.instances.length, 1)
+  allowed.close()
 })
 
 test('ComfyProgress 在没有 WebSocket 时静默降级', () => {
