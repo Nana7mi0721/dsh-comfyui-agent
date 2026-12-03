@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { buildWidgetOrder, convertGraphToApi, inputSpecInfo, outputNodeTypes, widgetOrder } from '../lib/graph.js'
 
 /** 构造一个最简单的 object_info 节点定义。 */
@@ -421,6 +422,67 @@ test('widgets_values 非数组时 warning 且不崩溃', () => {
   assert.deepEqual(result.prompt['1'].inputs, {})
   assert.equal(result.warnings.length, 1)
   assert.match(result.warnings[0], /widgets_values 不是数组/)
+})
+
+test('对象型 widgets_values 按输入名恢复 VHS 视频参数', () => {
+  const definition = def({
+    frame_rate: ['INT', { default: 8 }],
+    filename_prefix: ['STRING', { default: 'ComfyUI' }],
+    format: ['STRING', { default: 'video/h264-mp4' }],
+    save_output: ['BOOLEAN', { default: true }],
+  }, {}, true)
+  const result = convertGraphToApi(graph([
+    node(1, 'VHS_VideoCombine', [
+      widgetInput('frame_rate', 'INT'),
+      widgetInput('filename_prefix'),
+      widgetInput('format'),
+      widgetInput('save_output', 'BOOLEAN'),
+    ], {
+      frame_rate: 24,
+      filename_prefix: 'clips/demo',
+      format: 'video/h264-mp4',
+      save_output: false,
+      videopreview: { hidden: false },
+    }),
+  ]), { objectInfo: { VHS_VideoCombine: definition } })
+
+  assert.deepEqual(result.prompt['1'].inputs, {
+    frame_rate: 24,
+    filename_prefix: 'clips/demo',
+    format: 'video/h264-mp4',
+    save_output: false,
+  })
+  assert.deepEqual(result.warnings, [])
+})
+
+test('真实 VHS 视频画布 fixture 可完整转换', () => {
+  const canvas = JSON.parse(readFileSync(new URL('./fixtures/vhs-video-workflow.json', import.meta.url), 'utf8'))
+  const vhs = def({
+    images: ['IMAGE'],
+    frame_rate: ['INT', { default: 8, min: 1, max: 60 }],
+    loop_count: ['INT', { default: 0 }],
+    filename_prefix: ['STRING', { default: 'ComfyUI' }],
+    format: ['STRING', { default: 'video/h264-mp4' }],
+    pix_fmt: ['STRING', { default: 'yuv420p' }],
+    crf: ['INT', { default: 20, min: 0, max: 51 }],
+    save_metadata: ['BOOLEAN', { default: true }],
+    trim_to_audio: ['BOOLEAN', { default: false }],
+    pingpong: ['BOOLEAN', { default: false }],
+    save_output: ['BOOLEAN', { default: true }],
+  }, {}, true)
+  const result = convertGraphToApi(canvas, {
+    objectInfo: {
+      LoadImage: def({ image: [['sample.png'], {}] }),
+      VHS_VideoCombine: vhs,
+    },
+  })
+  assert.equal(result.prompt['1'].inputs.image, 'sample.png')
+  assert.equal(result.prompt['2'].inputs.images[0], '1')
+  assert.equal(result.prompt['2'].inputs.frame_rate, 24)
+  assert.equal(result.prompt['2'].inputs.filename_prefix, 'video/dsh-fixture')
+  assert.equal(result.prompt['2'].inputs.crf, 20)
+  assert.equal(result.prompt['2'].inputs.save_output, true)
+  assert.deepEqual(result.warnings, [])
 })
 
 test('outputNodeTypes 从 object_info 收集输出节点类名', () => {

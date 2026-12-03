@@ -85,6 +85,41 @@ test('uploadImage 走 FormData 时同样带 Authorization，且不手写 content
   assert.ok(calls[0].init.body instanceof FormData)
 })
 
+test('uploadImage 在任何调用路径都执行上传开关与大小上限', async () => {
+  const calls = stubFetch(() => jsonResponse({ name: 'x.png', subfolder: '', type: 'input' }))
+  const limited = new ComfyClient(() => makeConfig({ maxUploadBytes: 1024 }))
+  await assert.rejects(
+    () => limited.uploadImage({ data: new Uint8Array(1025), filename: 'large.png' }),
+    /超过上限 1024 字节/,
+  )
+  const disabled = new ComfyClient(() => makeConfig({ allowUpload: false }))
+  await assert.rejects(
+    () => disabled.uploadImage({ data: new Uint8Array([1]), filename: 'x.png' }),
+    /allowUpload=false/,
+  )
+  assert.equal(calls.length, 0)
+})
+
+test('streamMedia 转发 Range、鉴权并返回原始流响应', async () => {
+  const calls = stubFetch(() => new Response('2345', {
+    status: 206,
+    headers: {
+      'content-range': 'bytes 2-5/10',
+      'content-length': '4',
+    },
+  }))
+  const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-stream-secret' }))
+  const response = await client.streamMedia(
+    { filename: 'video.mp4', subfolder: 'clips', type: 'output' },
+    { range: 'bytes=2-5' },
+  )
+  assert.equal(response.status, 206)
+  assert.equal(await response.text(), '2345')
+  assert.equal(calls[0].url, 'http://127.0.0.1:8188/view?filename=video.mp4&subfolder=clips&type=output')
+  assert.equal(calls[0].init.headers.Range, 'bytes=2-5')
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-stream-secret')
+})
+
 // ── 密钥不泄露 ──────────────────────────────────────────────────────────────
 
 test('HTTP 错误正文里出现 apiKey 时错误信息会脱敏', async () => {
@@ -104,6 +139,23 @@ test('fetch 抛出的错误里出现 apiKey 时也会脱敏', async () => {
   const client = new ComfyClient(() => makeConfig({ apiKey: 'sk-secret-456' }))
   await assert.rejects(client.request('/system_stats'), (error) => {
     assert.ok(!String(error.message).includes('sk-secret-456'), '错误信息泄露了 apiKey')
+    return true
+  })
+})
+
+test('未配置 apiKey 时也会剥离 URL userinfo，并清理普通对象 cause', async () => {
+  stubFetch(() => {
+    throw {
+      message: 'connect failed http://bob:p%40ss@127.0.0.1:8188/system_stats',
+      url: 'http://bob:p%40ss@127.0.0.1:8188/system_stats',
+    }
+  })
+  const client = new ComfyClient(() => makeConfig({ baseUrl: 'http://alice:s3cr3t@127.0.0.1:8188' }))
+  await assert.rejects(client.request('/system_stats'), (error) => {
+    assert.ok(!String(error.message).includes('alice'))
+    assert.ok(!String(error.message).includes('s3cr3t'))
+    assert.doesNotMatch(String(error.message), /alice|s3cr3t|bob|p%40ss/)
+    assert.doesNotMatch(JSON.stringify(error.cause), /alice|s3cr3t|bob|p%40ss/)
     return true
   })
 })
@@ -138,6 +190,23 @@ test('workflowsDir：回退到 user/default/workflows，其次 workflows', async
   await mkdir(workflows, { recursive: true })
   const client2 = new ComfyClient(() => makeConfig({ comfyuiDirs: [comfyDir2] }))
   assert.equal(client2.workflowsDir, workflows)
+})
+
+test('readWorkflow 拒绝 workflowsDir/uploadRoots 之外的绝对路径', async (t) => {
+  const root = await makeTempDir(t)
+  const workflowsDir = join(root, 'workflows')
+  const outsideDir = join(root, 'outside')
+  await mkdir(workflowsDir, { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  await writeFile(join(workflowsDir, 'inside.json'), JSON.stringify({ nodes: [] }))
+  const outside = join(outsideDir, 'secret.json')
+  await writeFile(outside, JSON.stringify({ nodes: [] }))
+
+  const client = new ComfyClient(() => makeConfig({ workflowsDir }))
+  const read = await client.readWorkflow('inside')
+  assert.equal(read.name, 'inside')
+  assert.deepEqual(read.graph, { nodes: [] })
+  await assert.rejects(() => client.readWorkflow(outside), /不在 workflowsDir 或 uploadRoots 内/)
 })
 
 test('outputDir/inputDir/tempDir：默认取 comfyuiDirs[0]，显式配置优先', () => {
@@ -357,6 +426,8 @@ test('localPathOf：统一 subfolder 的 / 与 \\，未知 type 抛错', () => {
   const fromSlash = client.localPathOf({ filename: 'x.png', subfolder: 'a/b\\c', type: 'temp' })
   assert.equal(fromSlash, join(client.tempDir, 'a', 'b', 'c', 'x.png'))
   assert.throws(() => client.localPathOf({ filename: 'x.png', type: 'weird' }), /未知的 ComfyUI 文件类型/)
+  assert.throws(() => client.localPathOf({ filename: 'passwd', subfolder: '../../etc', type: 'output' }), /越界/)
+  assert.throws(() => client.localPathOf({ filename: '../passwd', type: 'output' }), /非法/)
 })
 
 // ── R-21/R-35 mediaTypeOf ────────────────────────────────────────────────
@@ -388,6 +459,35 @@ test('listOutputs：递归、type/filter 过滤与 limit/offset 分页', async (
   const filtered = await client.listOutputs({ filter: 'sub' })
   assert.deepEqual(filtered.map((item) => item.filename), ['b.mp4'])
   assert.equal((await client.listOutputs({ maxFiles: 2 })).length, 2)
+})
+
+test('listHistoryOutputs：远程无本机目录时按 history 队列顺序列出产出', async () => {
+  stubFetch(() => jsonResponse({
+    older: {
+      prompt: [1],
+      outputs: {
+        1: { images: [{ filename: 'old.png', subfolder: '', type: 'output' }] },
+      },
+    },
+    newer: {
+      prompt: [2],
+      outputs: {
+        2: {
+          images: [{ filename: 'new.png', subfolder: '', type: 'output' }],
+          videos: [{ filename: 'clip.mp4', subfolder: 'clips', type: 'temp' }],
+        },
+      },
+    },
+  }))
+  const client = new ComfyClient(() => makeConfig({ comfyuiDirs: [] }))
+  const all = await client.listHistoryOutputs()
+  assert.deepEqual(all.map((file) => file.filename), ['new.png', 'clip.mp4', 'old.png'])
+  assert.equal(all[0].path, '')
+  assert.equal(all[1].type, 'temp')
+  assert.equal(all[1].kind, 'video')
+
+  const filtered = await client.listHistoryOutputs({ filter: 'OLD', type: 'image' })
+  assert.deepEqual(filtered.map((file) => file.filename), ['old.png'])
 })
 
 test('listWorkflowFiles：maxDepth 限制递归深度且 filter 匹配子目录', async (t) => {

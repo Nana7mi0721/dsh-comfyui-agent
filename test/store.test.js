@@ -106,6 +106,19 @@ test('WorkflowStore 对损坏的 JSON 给出可读错误', async () => {
   })
 })
 
+test('WorkflowStore 并发保存不会丢记录', async () => {
+  await withTempStore(async (store) => {
+    await Promise.all(Array.from({ length: 20 }, (_, index) => store.save({
+      name: `并发工作流 ${index}`,
+      format: 'api',
+      api: { 1: { class_type: 'KSampler', inputs: { seed: index } } },
+    })))
+    const list = await store.list()
+    assert.equal(list.length, 20)
+    assert.equal(new Set(list.map((item) => item.name)).size, 20)
+  })
+})
+
 test('WorkflowStore 拒绝含路径分隔符的 id', async () => {
   await withTempStore(async (store) => {
     await assert.rejects(

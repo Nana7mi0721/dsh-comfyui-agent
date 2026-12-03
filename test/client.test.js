@@ -161,6 +161,7 @@ test('settings page renders v0.5 allowRemote and instances fields', () => {
   assert.match(serialized, /多实例配置/)
   assert.match(serialized, /允许访问远程实例/)
   assert.match(serialized, /每行一个实例对象/)
+  assert.match(serialized, /单次上传字节上限/)
 })
 
 test('package.json declares client export and dsh.client platform/injects', () => {

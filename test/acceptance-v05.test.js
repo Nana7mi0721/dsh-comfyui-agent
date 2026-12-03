@@ -429,7 +429,7 @@ function makeRequest(method, url, body) {
   return {
     method,
     url,
-    headers: {},
+    headers: { 'content-type': 'application/json' },
     async *[Symbol.asyncIterator]() {
       for (const chunk of chunks) yield chunk
     },

@@ -71,7 +71,7 @@ function jsonRequest(method, url, body) {
   return {
     method,
     url,
-    headers: {},
+    headers: { 'content-type': 'application/json' },
     async *[Symbol.asyncIterator]() {
       for (const chunk of chunks) yield chunk
     },
@@ -82,7 +82,7 @@ function rawRequest(method, url, text) {
   return {
     method,
     url,
-    headers: {},
+    headers: { 'content-type': 'application/json' },
     async *[Symbol.asyncIterator]() {
       if (text !== undefined) yield Buffer.from(text)
     },
@@ -178,7 +178,7 @@ test('acceptance: 资产索引 record/list/filter/delete 与原子写、去重',
     assert.equal(image.width, 640)
     assert.equal(image.height, 480)
     assert.equal(image.mediaType, 'image/png')
-    assert.equal(image.url, '/comfyui/media?file=a.png&subfolder=&type=output')
+    assert.equal(image.url, '/comfyui/media?file=a.png&subfolder=&type=output&instance=default')
 
     const persisted = JSON.parse(await readFile(join(dir, 'assets.json'), 'utf8'))
     assert.equal(persisted.version, 1)
@@ -611,7 +611,7 @@ test('acceptance: client apply 同时注册 settings.section 与 shell.overlay',
 
 test('acceptance: package exports 与 dsh.client 元数据符合 v0.4 客户端约定', () => {
   const pkg = JSON.parse(readFileSync(packagePath, 'utf8'))
-  assert.equal(pkg.version, '0.5.0')
+  assert.equal(pkg.version, '0.5.2')
   assert.equal(pkg.exports['./client'], './lib/client.js')
   assert.deepEqual(pkg.dsh.client, {
     platform: 'web',

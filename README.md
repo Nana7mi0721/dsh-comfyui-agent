@@ -46,21 +46,21 @@ comfyui_run {workflowId:"anima-银发", parameters:{prompt:"silver hair girl", s
 
 - **设置页**：DSH 设置 → ComfyUI。服务器地址、API key、ComfyUI 目录、工作流库目录、超时/回显/上传边界都能在界面里改；`apiKey` 是密码字段，留空表示不修改，写入走宿主 `settings` 服务（带 revision 冲突检测）。
 - **浮动工作台**：右下角「ComfyUI」按钮，四个页签：
-  - **工作流**：列出工作流库条目（名称、描述、参数数、格式），可运行、导入 JSON、导出、删除；
-  - **队列**：每 2 秒刷新 running/pending，带进度条，可取消单条或清空等待队列；
-  - **资产**：缩略图网格、Lightbox 大图/尺寸、上一张/下一张，视频/音频可点击打开；删除索引；
+  - **工作流**：顶部可切换 ComfyUI 实例；列出工作流库条目（名称、描述、参数数、格式），按 `parameters` schema 动态生成运行参数表单，可运行、导入 JSON、导出、删除；
+  - **队列**：每 2 秒刷新 running/pending，并从 ComfyUI WebSocket 读取真实采样步数/百分比；可取消单条或清空等待队列；
+  - **资产**：按当前实例过滤，缩略图网格、Lightbox 大图/尺寸、上一张/下一张，视频/音频可点击打开；删除索引；
   - **技能**：列出技能包、读取/编辑 SKILL.md、保存与新建技能包。
 - **同源 API**：面板通过 `/comfyui/api/{workflows,queue,assets,run,skills,status}` 与宿主通信；所有写操作都走 DSH 主进程。
-- **媒体代理**：`/comfyui/media?file=…&subfolder=…&type=…` 按文件名从 ComfyUI `/view` 取媒体（支持 Range/206），浏览器只看到 DSH 的同源地址；ComfyUI 重启或清空历史后旧结果仍能打开。
-- **资产索引**：每次 `comfyui_run` 完成后把产出记进 `$DSH_HOME/data/dsh-comfyui-agent/assets.json`（与工作流库同目录），`comfyui_show {action:"list"}` 可查；`delete` 只从索引移除，不删除 ComfyUI 本机文件。
+- **媒体代理**：`/comfyui/media?file=…&type=…&instance=…` 按实例从 ComfyUI `/view` 流式转发媒体（支持 Range/206），浏览器只看到 DSH 的同源地址；远程大视频不会整段读进 Node 堆内存。
+- **资产索引**：每次 `comfyui_run`/`comfyui_batch` 完成后把产出记进 `$DSH_HOME/data/dsh-comfyui-agent/assets.json`（与工作流库同目录），记录实例 id；`comfyui_show {action:"list"}` 可查；`delete` 只从索引移除，不删除 ComfyUI 本机文件。资产列表与媒体 URL 始终显式携带实例，未指定时统一按 `default` 处理，避免多实例同名文件串用。
 
 ## 批量、多实例与诊断（v0.5）
 
 - **批量/参数扫描**：`comfyui_batch {workflowId:"anima-银发", sweep:{seed:[1,2,3], steps:[12,20,28]}}` 会按 3×3=9 组逐次提交；`maxImages:0` 只看文件路径。
 - **`@last` 复用**：上一条成功出图后，`comfyui_run {template:"img2img", params:{image:"@last", prompt:"..."}}` 自动把最近一张产出作为输入；没有历史时会给出明确提示。
-- **多实例/远程**：配置 `instances` 后可用 `instance` 参数选择；非回环地址必须显式 `allowRemote:true`，`apiKeyEnv` 从环境变量读密钥。`comfyui_status` 会列出实例、GPU/VRAM 与最近错误。
+- **多实例/远程**：配置 `instances` 后可用 `instance` 参数选择；非回环地址必须显式 `allowRemote:true`。每个命名实例需要显式配置 `apiKey` 或 `apiKeyEnv`，不会继承默认实例的密钥。工作台、队列、资产与媒体代理都按实例隔离；`comfyui_status` 会列出实例、GPU/VRAM 与最近错误。
 - **节点缺失诊断**：`comfyui_nodes {action:"missing", workflowId:"..."}` 对比服务器 `object_info`，列出缺的节点类与安装建议（只建议，不自动安装）。
-- **运行审计**：每次 `comfyui_run`/`comfyui_batch` 成功或失败都追加 `$DSH_HOME/data/dsh-comfyui-agent/runs.jsonl`，便于回溯。
+- **运行审计**：每次 `comfyui_run`/`comfyui_batch` 成功或失败都追加 `$DSH_HOME/data/dsh-comfyui-agent/runs.jsonl`，便于回溯；文件按 10 MB 轮转，读取时从尾部增量扫描。
 
 ## 安装
 
@@ -70,7 +70,7 @@ comfyui_run {workflowId:"anima-银发", parameters:{prompt:"silver hair girl", s
 
 ```bash
 dsh plugin --profile desktop add \
-  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.5.1/dsh-comfyui-agent-0.5.1.tgz
+  https://github.com/Nana7mi0721/dsh-comfyui-agent/releases/download/v0.5.2/dsh-comfyui-agent-0.5.2.tgz
 ```
 
 **方式 B（从源码打包，改代码时用）**：
@@ -78,17 +78,16 @@ dsh plugin --profile desktop add \
 ```bash
 # 1) 打包
 cd <这个目录>
-npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.5.1.tgz
+npm pack --pack-destination dist   # 得到 dist/dsh-comfyui-agent-0.5.2.tgz
 
 # 2) 装进 profile（desktop profile 只在应用运行时也能装，但装完必须重启）
-node "/d/Program/deepseek harness desktop/resources/runtime/cli/bin/dsh.cmd" \
-     plugin --profile desktop add <tgz 的绝对路径>
+dsh plugin --profile desktop add <tgz 的绝对路径>
 
 # 3) 确认 dsh.profile.bundles 里有 dsh-comfyui-agent（CLI 会自动加）
 # 4) 重新启动 DSH 桌面端
 ```
 
-装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.5.1`。
+装好后 `dsh plugin --profile desktop list` 里应能看到 `dsh-comfyui-agent@0.5.2`。
 
 **换版本时注意**：`add` 之前如果旧版本的 tgz 已经被删掉（含"上次用 `file:` 装、文件后来被移走"的情况），
 pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.1.0.tgz'`；先
@@ -106,7 +105,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 | `apiKeyHeader` | `true` | 是否发送 `Authorization: Bearer <apiKey>`；错误信息与日志会自动脱敏 |
 | `allowRemote` | `false` | 是否允许连接非回环地址的 ComfyUI；默认只允许 `127.0.0.1`/`localhost`/`::1` |
 | `instances` | `[]` | 命名实例数组：`[{id,name,baseUrl,apiKey?,apiKeyEnv?,apiKeyHeader?,allowRemote?}]`；旧 `baseUrl`/`apiKey` 始终作为 id=`default` 的默认实例 |
-| `apiKeyEnv` | 空 | `instances` 子字段：从环境变量读取该实例的 API key；实例 `apiKey` 直接值优先于它 |
+| `apiKeyEnv` | 空 | `instances` 子字段：从环境变量读取该实例的 API key；实例 `apiKey` 直接值优先于它，且不会继承默认实例的密钥 |
 | `comfyuiDirs` | `[]` | 本机 ComfyUI 安装目录列表（多实例/整合包）；读 `output/`、`input/`、`user/default/workflows/` |
 | `comfyuiDir` | 空 | 旧版单目录别名，等价于 `comfyuiDirs[0]`（兼容旧配置） |
 | `dataDir` | 空 | 工作流库与资产索引目录；空 = `$DSH_HOME/data/dsh-comfyui-agent`（Windows 为 `%USERPROFILE%\.dsh\data\dsh-comfyui-agent`） |
@@ -118,13 +117,14 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 | `toolTimeoutMs` | 2400000 | 单个工具调用的上限（40 分钟） |
 | `maxInlineImages` | 4 | 一次运行最多回显几张图（`maxImages` 工具参数可覆盖） |
 | `maxInlineImageBytes` | 15728640 | 单张图回显的字节上限（15 MB），超过只给路径 |
-| `allowUpload` | `true` | 是否允许 `comfyui_show upload` 上传本机文件 |
+| `maxUploadBytes` | 52428800 | 单次上传到 ComfyUI 的最大字节数（50 MB），超过直接拒绝 |
+| `allowUpload` | `true` | 是否允许向 ComfyUI 的 `input/` 上传文件（手动上传、`@last` 同步等） |
 | `uploadRoots` | `[]` | 允许上传的根目录；空 = ComfyUI 目录 + 当前工作目录，越界与 `..` 会被拒绝 |
 
 ## 工作原理
 
 - **浏览器不直连 ComfyUI**：所有请求都走 DSH 主进程（Node）→ `http://127.0.0.1:8188`。这样跨源/CORS、密钥下发、混合内容都不存在。ComfyUI 核心默认也没开 CORS，所以这条路径是必须的。
-- **工作台也走同源 HTTP**：设置页读 `settings` remote，面板只 fetch `/comfyui/api/*`，图片/视频只引用 `/comfyui/media`；浏览器永远拿不到 ComfyUI 的 `baseUrl` 或 `apiKey`。
+- **工作台也走同源 HTTP**：设置页读 `settings` remote，面板只 fetch `/comfyui/api/*`，图片/视频只引用 `/comfyui/media`；`/status` 只返回实例元数据（含用于显示/切换的 `baseUrl`），浏览器永远拿不到 ComfyUI 的 `apiKey`。
 - **画布工作流（UI 格式）→ API 工作流**是核心难点，转换器在 `lib/graph.js`：
   - 按 `object_info` 的输入顺序对齐 `widgets_values`，被连线覆盖的输入以 `links` 为准；
   - 展开子图（`definitions.subgraphs`，内部节点 id 变成 `父id:子id`）；
@@ -133,6 +133,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
   - 展开后做**引用完整性检查**和**可达性剪枝**：只保留能回溯到输出节点的部分（ComfyUI 会校验 prompt 里每个节点的必填输入，散落的节点会让整次提交被拒）；
   - 转换结果里的 `warnings` / `skipped` 会附在工具回复里，不会静默丢参数。
 - **出图回显**：产出文件经 `/view?filename=…&subfolder=…&type=…` 按文件寻址取回（不依赖 `/history`），用 `ctx.get('attachments').saveImages()` 存成会话附件（旧 `saveImage` 仅作回退），再以 attachment 引用回给模型。
+- **远程预览回退**：`comfyui_show` 在没有本机 `output/` 目录时从 `/history?max_items=…` 展开最近产出；面板资产仍通过同源媒体代理按实例读取。
 - **超时分开**：`requestTimeoutMs` 管单次 HTTP，`runTimeoutMs` 管一次运行跑完。视频类工作流建议 `wait:false`（只提交），再用 `resume:"<prompt_id>"` 收结果。
 
 ## 行为细节（实测）
@@ -157,7 +158,7 @@ pnpm 会先解析旧依赖并报 `ENOENT: no such file or directory, open '...0.
 ## 排错
 
 - `comfyui_status` 报连不上：确认 `绘世启动器` 已经点了「一键启动」，控制台里出现 `To see the GUI go to: http://127.0.0.1:8188`。
-- 提交被拒并提示 `required_input_missing`：说明某个节点的必填输入没解析出来（常见于 bypass 链的中间节点），看工具回复里的 `warnings`，用 `comfyui_nodes {class:"…"}` 查该节点真正要什么输入。
+- 提交被拒并提示 `required_input_missing`：说明某个节点的必填输入没解析出来（常见于 bypass 链的中间节点），看工具回复里的 `warnings`，用 `comfyui_nodes {action:"class", class:"…"}` 查该节点真正要什么输入。
 - 找不到模型：`comfyui_status` 会列 `checkpoints`/`diffusion_models`/`text_encoders`/`vae`；本机没有 checkpoints，走的是 `UNETLoader + CLIPLoader + VAELoader` 路线。
 - 工具没出现在对话里：看启动日志里有没有 `comfyui-agent: 已注册 8 个工具`。注册期抛错会让 8 个工具**全部**消失（cordis 只把这个插件标记为失败，不会影响其他插件）。
 
@@ -209,35 +210,43 @@ node run.mjs all # 真跑 execute + 真 validateJsonSchemaValue 校验返回值 
 ## 开发与测试
 
 ```bash
+npm run build:client                    # 修改 lib/client/* 后重新生成 lib/client.js
+npm run build:client -- --check         # CI 同款：检查 bundle 与源码同步
 npm test          # node --test test/*.test.js（转换内核、配置/鉴权、队列、工作流库/技能包、资产/媒体/API、客户端与验收）
 node --check lib/*.js
 ```
 
-测试不依赖真实 ComfyUI 或网络；新增/修改 `lib/graph.js` 时至少跑 `test/graph.test.js` 与 `test/acceptance.test.js`。
+测试不依赖真实 ComfyUI 或网络；新增/修改 `lib/graph.js` 时至少跑 `test/graph.test.js` 与 `test/acceptance.test.js`。`.github/workflows/release.yml` 会在 PR/main 上跑构建、测试与 `npm pack` 清单校验，只在 `v*` tag 上创建 GitHub Release；仓库不提交 `dist/*.tgz`。
 
 ## 仓库结构
 
 ```
-lib/                 插件源码（纯 ESM，无构建步骤）
+lib/                 插件源码（Node ESM；仅 client bundle 由脚本生成）
   index.js           入口：配置 → BackendManager（多实例）→ 工具注册（挂在 cordis fiber 上）
   config.js          唯一配置 schema（含 allowRemote/instances/apiKeyEnv）/ 解析与规范化
   backend.js         多实例客户端管理（BackendManager / 远程门禁）
   runtime.js         队列服务（list/status/cancel/clear/history）
   errors.js          ComfyUI 错误 → 可操作中文建议
-  tools.js           8 个工具的定义与执行（status/nodes/workflows/run/batch/show/queue/skill）
+  tools.js           兼容入口，重新导出 registerComfyUITools
+  tools/             按工具拆分的 8 个模块（status/nodes/workflows/run/batch/show/queue/skill）
+    common.js        共享 schema、JSON 裁剪、附件与上传辅助
+    prompt.js        工作流组装、@last 同步、内置模板与种子随机化
   store.js           工作流库（workflows.json 原子写）
   params.js          命名参数识别、schema 生成与写回
   skillpack.js       技能包读写与路径防护
   assets.js          资产索引（assets.json 原子写）
   audit.js           运行审计（runs.jsonl JSONL）
   api.js             面板 HTTP API（workflows/queue/assets/run）
-  media.js           同源媒体代理（/comfyui/media，Range 流式）
-  client.js          DSH 客户端 bundle：设置页 + 四 tab 完整工作台面板
-  comfy.js           ComfyUI HTTP 客户端（提交、轮询、取图、上传）
+  media.js           同源媒体代理（/comfyui/media，Range 流式、按实例）
+  progress.js        ComfyUI WebSocket 执行进度跟踪
+  client.js          自动生成的 DSH 客户端 bundle（勿直接改）
+  client/           客户端源码：settings.js / panel.js / main.js
+  comfy.js           ComfyUI HTTP 客户端（提交、轮询、取图、上传、history 回退）
   graph.js           画布工作流（UI 格式）→ API 工作流转换器
   templates.js       内置 txt2img / img2img / inpaint 模板
+scripts/build-client.js  无第三方依赖的 client bundle 生成/校验脚本
+.github/workflows/release.yml  CI 打包校验；tag 时才发布 Release
 cordis.patch.yml     安装时插进 profile 的 patch（插件 id / name / config 默认值）
-dist/*.tgz           npm pack 产物，可直接 `dsh plugin --profile desktop add` 安装
 ```
 
 ## 许可

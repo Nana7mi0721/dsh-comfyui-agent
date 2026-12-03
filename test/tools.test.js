@@ -21,6 +21,7 @@ registerHooks({
 })
 const { registerComfyUITools } = await import('../lib/tools.js')
 const { WorkflowStore } = await import('../lib/store.js')
+const { AssetStore } = await import('../lib/assets.js')
 
 /** 注册工具并返回 name→definition。 */
 function collectTools(client, config) {
@@ -78,12 +79,13 @@ async function withTempStore(fn) {
 }
 
 test('comfyui_status 汇总 GPU/VRAM 与实例信息', async () => {
-  const client = makeClient()
+  const client = makeClient({ base: 'http://127.0.0.1:9999' })
   const tools = collectTools(client, { comfyuiDir: 'C:/ComfyUI', dataDir: undefined, instances: [{ id: 'local', name: '本机', baseUrl: 'http://127.0.0.1:8188' }] })
   const result = await tools.get('comfyui_status').execute({})
   assert.equal(result.devices[0].name, 'Fake GPU')
   assert.equal(result.instances[0].id, 'local')
   assert.equal(result.version, '0.1-test')
+  assert.equal(result.baseUrl, 'http://127.0.0.1:9999')
 })
 
 test('comfyui_batch 对 sweep 做笛卡尔积并逐个提交', async () => {
@@ -97,6 +99,66 @@ test('comfyui_batch 对 sweep 做笛卡尔积并逐个提交', async () => {
     assert.deepEqual(result.runs.map((run) => run.parameters.seed), [1, 1, 2, 2])
     assert.deepEqual(result.runs.map((run) => run.parameters.steps), [10, 20, 10, 20])
     assert.deepEqual(client.state.prompts.map((prompt) => prompt['1'].inputs.seed), [1, 1, 2, 2])
+  })
+})
+
+test('comfyui_batch 回显图片、写入资产索引并遵守字节上限', async () => {
+  await withTempStore(async ({ dir }) => {
+    const client = makeClient()
+    const limited = collectTools(client, { dataDir: dir, comfyuiDir: 'C:/ComfyUI', maxInlineImageBytes: 1 })
+    const skipped = await limited.get('comfyui_batch').execute({ workflowId: '测试流', sweep: { seed: [1] }, maxImages: 1 })
+    assert.equal(skipped.runs[0].images.length, 0)
+    assert.match(skipped.runs[0].notes.join('\n'), /超过回显上限/)
+
+    const tools = collectTools(client, { dataDir: dir, comfyuiDir: 'C:/ComfyUI' })
+    const result = await tools.get('comfyui_batch').execute({ workflowId: '测试流', sweep: { seed: [2] }, maxImages: 1 })
+    assert.equal(result.runs[0].images[0].attachmentId, 'att-out.png')
+    const blocks = tools.get('comfyui_batch').output.render({}, result)
+    assert.ok(blocks.some((block) => block.type === 'image'))
+    const assets = await new AssetStore(dir).list()
+    assert.ok(assets.some((asset) => asset.filename === 'out.png' && asset.source === 'batch'))
+  })
+})
+
+test('comfyui_show list 按实例过滤资产，并在 schema 中声明 instance', async () => {
+  await withTempStore(async ({ dir }) => {
+    const client = makeClient({ instanceId: 'default' })
+    const tools = collectTools(client, { dataDir: dir, comfyuiDir: 'C:/ComfyUI' })
+    await tools.get('comfyui_batch').execute({ workflowId: '测试流', sweep: { seed: [1] } })
+
+    const listed = await tools.get('comfyui_show').execute({ action: 'list', instance: 'default' })
+    assert.equal(listed.assets[0].instance, 'default')
+    assert.equal(
+      tools.get('comfyui_show').output.schema.properties.assets.items.properties.instance.type,
+      'string',
+    )
+
+    await assert.rejects(
+      () => tools.get('comfyui_show').execute({ action: 'list', instance: 'remote-1' }),
+      /不支持多实例/,
+    )
+    assert.equal((await new AssetStore(dir).list({ instance: 'remote-1' })).length, 0)
+
+    await new AssetStore(dir).record({
+      instance: 'remote-1',
+      files: [{ filename: 'remote-only.png', subfolder: '', type: 'output', bytes: 4, kind: 'image' }],
+    })
+    const defaultOnly = await tools.get('comfyui_show').execute({ action: 'list' })
+    assert.equal(defaultOnly.assets.length, 1)
+    assert.equal(defaultOnly.assets[0].instance, 'default')
+    assert.equal(defaultOnly.assets[0].filename, 'out.png')
+  })
+})
+
+test('远程实例的批量产出按实例写入资产索引', async () => {
+  await withTempStore(async ({ dir }) => {
+    const client = makeClient({ instanceId: 'remote-1' })
+    const tools = collectTools(client, { dataDir: dir, comfyuiDir: 'C:/ComfyUI' })
+    await tools.get('comfyui_batch').execute({ workflowId: '测试流', sweep: { seed: [1] } })
+    const assets = await new AssetStore(dir).list({ instance: 'remote-1' })
+    assert.equal(assets.length, 1)
+    assert.equal(assets[0].instance, 'remote-1')
+    assert.match(assets[0].url, /instance=remote-1/)
   })
 })
 
@@ -128,6 +190,22 @@ test('comfyui_show latest includeTemp 回退到 temp 目录', async () => {
   }
 })
 
+test('comfyui_show 在远程实例无本机目录时回退到 /history', async () => {
+  const client = makeClient({
+    outputDir: '',
+    async listOutputs() { return [] },
+    async listHistoryOutputs(options) {
+      assert.equal(options.filter, undefined)
+      return [{ filename: 'remote.png', subfolder: '', type: 'output', kind: 'image', path: '', bytes: 0, modified: Date.now() }]
+    },
+    async fetchMedia() { return new Uint8Array([1, 2, 3]) },
+  })
+  const tools = collectTools(client, { dataDir: undefined, comfyuiDir: 'C:/ComfyUI' })
+  const result = await tools.get('comfyui_show').execute({ action: 'latest' })
+  assert.equal(result.files[0].filename, 'remote.png')
+  assert.equal(result.images.length, 1)
+})
+
 test('comfyui_batch 超过默认组合上限时报错', async () => {
   await withTempStore(async ({ dir }) => {
     const tools = collectTools(makeClient(), { dataDir: dir, comfyuiDir: 'C:/ComfyUI' })
@@ -151,6 +229,48 @@ test('comfyui_run 支持 @last 复用上一张产出', async () => {
   })
 })
 
+test('comfyui_run 的 @last 会把 output 文件同步到 input 后提交', async () => {
+  await withTempStore(async ({ dir, store }) => {
+    await store.save({
+      name: '图生图-同步', format: 'api',
+      api: { 1: { class_type: 'LoadImage', inputs: { image: 'start.png' } }, 2: { class_type: 'KSampler', inputs: { seed: 1 } } },
+      parameters: [{ name: 'image', label: 'image', type: 'string', nodeId: '1', inputKey: 'image' }, { name: 'seed', label: 'seed', type: 'number', nodeId: '2', inputKey: 'seed', numberKind: 'int' }],
+    })
+    const uploads = []
+    const client = makeClient({
+      inputImageExists: () => false,
+      async uploadImage({ data, filename }) {
+        uploads.push({ bytes: data.length, filename })
+        return { name: filename, subfolder: '', type: 'input' }
+      },
+    })
+    const tools = collectTools(client, { dataDir: dir, comfyuiDir: 'C:/ComfyUI' })
+    const run = tools.get('comfyui_run')
+    await run.execute({ workflowId: '图生图-同步', parameters: { image: 'start.png', seed: 1 } })
+    await run.execute({ workflowId: '图生图-同步', parameters: { image: '@last', seed: 2 } })
+    assert.deepEqual(uploads, [{ bytes: 3, filename: 'out.png' }])
+    assert.equal(client.state.prompts[1]['1'].inputs.image, 'out.png')
+  })
+})
+
+test('远程实例的 img2img 模板跳过本地 input 目录检查', async () => {
+  let checked = false
+  const client = makeClient({
+    base: 'https://comfy.example.com',
+    inputDir: 'C:/ComfyUI/input',
+    models(folder) { return folder === 'checkpoints' ? ['sd.safetensors'] : [] },
+    inputImageExists() {
+      checked = true
+      return false
+    },
+  })
+  const tools = collectTools(client, { dataDir: undefined, comfyuiDir: 'C:/ComfyUI' })
+  const result = await tools.get('comfyui_run').execute({ template: 'img2img', params: { image: 'uploaded.png', seed: 1 } })
+  assert.equal(result.status, 'done')
+  assert.equal(checked, false)
+  assert.equal(client.state.prompts[0]['12'].inputs.image, 'uploaded.png')
+})
+
 test('comfyui_nodes action:missing 返回缺失类与提示', async () => {
   await withTempStore(async ({ dir, store }) => {
     await store.save({ name: '缺节点流', format: 'api', api: { 1: { class_type: 'NotARealNode', inputs: {} }, 2: { class_type: 'KSampler', inputs: { seed: 1 } } } })
@@ -159,6 +279,27 @@ test('comfyui_nodes action:missing 返回缺失类与提示', async () => {
     assert.deepEqual(result.missing.map((item) => item.class_type), ['NotARealNode'])
     assert.match(result.missing[0].hint, /安装/)
   })
+})
+
+test('comfyui_nodes action:class brief 返回分组内的真实输入', async () => {
+  const client = makeClient({
+    async objectInfo() {
+      return {
+        KSampler: {
+          input: {
+            required: { seed: ['INT', { default: 0, min: 0, max: 100 }] },
+            optional: { steps: ['INT', { default: 20 }] },
+          },
+        },
+      }
+    },
+  })
+  const tools = collectTools(client, { dataDir: undefined, comfyuiDir: 'C:/ComfyUI' })
+  const result = await tools.get('comfyui_nodes').execute({ action: 'class', class: 'KSampler' })
+  assert.equal(result.definition.input.required.seed.type, 'INT')
+  assert.equal(result.definition.input.required.seed.default, 0)
+  assert.equal(result.definition.input.required.seed.min, 0)
+  assert.equal(result.definition.input.optional.steps.type, 'INT')
 })
 
 test('comfyui_run 拒绝不合法 workflow 形状', async () => {

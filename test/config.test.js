@@ -36,6 +36,7 @@ test('Config 默认值完整且符合预期', () => {
   assert.equal(config.toolTimeoutMs, 2400000)
   assert.equal(config.maxInlineImages, 4)
   assert.equal(config.maxInlineImageBytes, 15 * 1024 * 1024)
+  assert.equal(config.maxUploadBytes, 50 * 1024 * 1024)
   assert.equal(config.allowUpload, true)
   assert.deepEqual(config.uploadRoots, [])
 })
@@ -61,6 +62,7 @@ test('Config schema 包含新字段与旧字段别名', () => {
     'toolTimeoutMs',
     'maxInlineImages',
     'maxInlineImageBytes',
+    'maxUploadBytes',
     'allowUpload',
     'uploadRoots',
   ]) {
@@ -165,7 +167,7 @@ test('instances 规范化：去重、继承默认值、apiKeyEnv 与默认实例
   try {
     const config = load({
       baseUrl: 'http://127.0.0.1:8188/',
-      apiKey: 'global-key',
+      apiKey: '',
       apiKeyHeader: false,
       allowRemote: false,
       instances: [
@@ -183,7 +185,7 @@ test('instances 规范化：去重、继承默认值、apiKeyEnv 与默认实例
       id: 'a',
       name: 'A 实例',
       baseUrl: 'http://127.0.0.1:9000',
-      apiKey: 'global-key',
+      apiKey: '',
       apiKeyEnv: '',
       apiKeyHeader: false,
       allowRemote: false,
@@ -203,7 +205,7 @@ test('instances 规范化：去重、继承默认值、apiKeyEnv 与默认实例
   }
 })
 
-test('实例 apiKey 直接值优先于 apiKeyEnv，env 缺失时回退全局 apiKey', () => {
+test('实例 apiKey 直接值优先于 apiKeyEnv，且不继承全局 apiKey', () => {
   const config = load({
     apiKey: 'global',
     instances: [
@@ -212,7 +214,7 @@ test('实例 apiKey 直接值优先于 apiKeyEnv，env 缺失时回退全局 api
     ],
   })
   assert.equal(resolveInstance(config, 'direct').apiKey, 'direct-value')
-  assert.equal(resolveInstance(config, 'fallback').apiKey, 'global')
+  assert.equal(resolveInstance(config, 'fallback').apiKey, '')
 })
 
 test('isLoopbackUrl 识别本机地址，其他主机按远程处理', () => {
@@ -222,6 +224,7 @@ test('isLoopbackUrl 识别本机地址，其他主机按远程处理', () => {
     'http://localhost:8188',
     'http://[::1]:8188',
     'http://[0:0:0:0:0:0:0:1]:8188',
+    'http://[::ffff:127.0.0.1]:8188',
   ]) {
     assert.equal(isLoopbackUrl(url), true, url)
   }

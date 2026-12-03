@@ -261,11 +261,497 @@ test('工作流 tab 提供导入、导出、删除入口并调用对应 API', as
   assert.equal(saveCall.method, 'POST')
   assert.equal(JSON.parse(saveCall.body).name, 'Imported')
 
+  const exportTree = react.render(panel)
+  const exportFileInput = findNodes(exportTree, (node) => node.type === 'input' && node.props.type === 'file')[0]
+  const exportedGraph = { nodes: [{ id: 1, type: 'KSampler' }], links: [] }
+  await exportFileInput.props.onChange({
+    target: {
+      files: [{
+        name: 'exported.json',
+        text: async () => JSON.stringify({
+          name: 'Exported',
+          graph: exportedGraph,
+          api: { 1: { class_type: 'KSampler', inputs: { seed: 1 } } },
+        }),
+      }],
+      value: 'exported.json',
+    },
+  })
+  await sleep(15)
+  const saveCalls = calls.filter((item) => item.url.includes('/comfyui/api/workflows/save'))
+  const exportSave = saveCalls[saveCalls.length - 1]
+  assert.equal(JSON.parse(exportSave.body).name, 'Exported')
+  assert.deepEqual(JSON.parse(exportSave.body).workflow, exportedGraph)
+
   tree = react.render(panel)
   const deleteButton = buttonByText(tree, '删除')
   assert.ok(deleteButton, '应存在删除按钮')
   await deleteButton.props.onClick()
   assert.ok(calls.some((item) => item.url.includes('/comfyui/api/workflows/delete')))
+})
+
+test('工作台支持实例切换与动态参数表单', async () => {
+  const calls = []
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url: String(url), method: options.method || 'GET', body: options.body })
+    if (String(url).includes('/comfyui/api/status')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            instances: [
+              { id: 'default', name: '本机', remote: false },
+              { id: 'remote-1', name: '远程一', remote: true },
+            ],
+          }
+        },
+      }
+    }
+    if (String(url).includes('/comfyui/api/run')) {
+      return { ok: true, status: 200, async json() { return { promptId: 'p-run' } } }
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          workflows: [{
+            id: 'wf-param',
+            name: '参数流',
+            parameters: [
+              { name: 'steps', type: 'number', default: 20, min: 1, max: 50 },
+              { name: 'prompt', type: 'string', default: 'a cat' },
+              { name: 'seed', type: 'number', default: 7, random: true },
+            ],
+            nodeCount: 2,
+          }],
+        }
+      },
+    }
+  }
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+  react.render(panel)
+  react.runEffects()
+  await sleep(15)
+  let tree = react.render(panel)
+  const instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  assert.ok(instanceSelect, '应存在实例选择器')
+  assert.equal(findNodes(tree, (node) => node.type === 'option').length, 2)
+
+  const stepsInput = findNodes(tree, (node) => node.type === 'input' && node.props.type === 'number' && node.props.min === 1)[0]
+  assert.ok(stepsInput, '应渲染数字参数')
+  stepsInput.props.onChange({ target: { value: '30' } })
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  react.render(panel)
+  react.runEffects()
+  await sleep(15)
+  tree = react.render(panel)
+  const runButton = buttonByText(tree, '运行')
+  assert.ok(runButton)
+  await runButton.props.onClick()
+  await sleep(10)
+  const runCall = calls.find((item) => item.url.includes('/comfyui/api/run'))
+  assert.ok(runCall)
+  const body = JSON.parse(runCall.body)
+  assert.equal(body.instance, 'remote-1')
+  assert.deepEqual(body.parameters, { steps: 30 })
+  assert.ok(calls.some((item) => item.url.includes('/comfyui/api/workflows') && item.url.includes('instance=remote-1')))
+})
+
+test('切换实例后，旧实例运行中与运行结果都不显示在新实例', async () => {
+  const pendingRuns = []
+  const response = (value) => ({
+    ok: true,
+    status: 200,
+    async json() { return value },
+  })
+  const fetchImpl = async (url, options = {}) => {
+    const text = String(url)
+    if (text.includes('/comfyui/api/status')) {
+      return response({
+        instances: [
+          { id: 'default', name: '本机', remote: false },
+          { id: 'remote-1', name: '远程一', remote: true },
+        ],
+      })
+    }
+    if (text.includes('/comfyui/api/run')) {
+      const body = JSON.parse(options.body)
+      return new Promise((resolve) => {
+        pendingRuns.push({
+          instance: body.instance,
+          resolve: () => resolve(response({ promptId: `p-${body.instance}` })),
+        })
+      })
+    }
+    if (text.includes('/comfyui/api/workflows')) {
+      return response({
+        workflows: [{ id: 'wf-shared', name: '共享工作流', parameters: [], nodeCount: 1 }],
+      })
+    }
+    return response({})
+  }
+
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  let tree = react.render(panel)
+  const runButton = buttonByText(tree, '运行')
+  assert.ok(runButton)
+  const running = runButton.props.onClick()
+  tree = react.render(panel)
+  assert.match(textOf(tree), /运行中…/)
+
+  const instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  assert.ok(instanceSelect)
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  tree = react.render(panel)
+  assert.ok(buttonByText(tree, '运行'), '新实例不应沿用旧实例的运行中状态')
+  assert.doesNotMatch(textOf(tree), /运行中…/)
+
+  assert.equal(pendingRuns.length, 1)
+  assert.equal(pendingRuns[0].instance, 'default')
+  pendingRuns[0].resolve()
+  await running
+  await sleep(10)
+  tree = react.render(panel)
+  assert.doesNotMatch(textOf(tree), /p-default/)
+  assert.ok(buttonByText(tree, '运行'))
+
+  const remoteSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  remoteSelect.props.onChange({ target: { value: 'default' } })
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  tree = react.render(panel)
+  assert.match(textOf(tree), /p-default/)
+})
+
+test('切换实例后，旧实例工作流导入/删除提示不显示在新实例', async () => {
+  let resolveRead
+  let resolveDelete
+  const calls = []
+  const response = (value) => ({
+    ok: true,
+    status: 200,
+    async json() { return value },
+  })
+  const fetchImpl = async (url, options = {}) => {
+    const text = String(url)
+    calls.push({ url: text, method: options.method || 'GET' })
+    if (text.includes('/comfyui/api/status')) {
+      return response({
+        instances: [
+          { id: 'default', name: '本机', remote: false },
+          { id: 'remote-1', name: '远程一', remote: true },
+        ],
+      })
+    }
+    if (text.includes('/comfyui/api/workflows/save')) return response({ id: 'imported' })
+    if (text.includes('/comfyui/api/workflows/delete')) {
+      return new Promise((resolve) => {
+        resolveDelete = () => resolve(response({ deleted: true }))
+      })
+    }
+    if (text.includes('/comfyui/api/workflows')) {
+      return response({
+        workflows: [{ id: 'wf-1', name: 'Demo', parameters: [], nodeCount: 1 }],
+      })
+    }
+    return response({})
+  }
+
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  let tree = react.render(panel)
+  const fileInput = findNodes(tree, (node) => node.type === 'input' && node.props.type === 'file')[0]
+  assert.ok(fileInput)
+  const importing = fileInput.props.onChange({
+    target: {
+      files: [{
+        name: 'demo.json',
+        text: () => new Promise((resolve) => {
+          resolveRead = () => resolve(JSON.stringify({ name: 'Imported', nodes: [] }))
+        }),
+      }],
+      value: 'demo.json',
+    },
+  })
+  tree = react.render(panel)
+  assert.match(textOf(tree), /正在导入/)
+
+  let instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  tree = react.render(panel)
+  assert.doesNotMatch(textOf(tree), /正在导入/)
+  react.runEffects()
+  await sleep(10)
+
+  assert.ok(resolveRead)
+  resolveRead()
+  await importing
+  await sleep(10)
+  tree = react.render(panel)
+  assert.doesNotMatch(textOf(tree), /已导入/)
+  assert.equal(calls.some((call) => call.url.includes('/comfyui/api/workflows/save')), false)
+
+  instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  instanceSelect.props.onChange({ target: { value: 'default' } })
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  tree = react.render(panel)
+  const deleteButton = buttonByText(tree, '删除')
+  assert.ok(deleteButton)
+  const deleting = deleteButton.props.onClick()
+  tree = react.render(panel)
+  assert.match(textOf(tree), /正在删除/)
+
+  instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  tree = react.render(panel)
+  assert.doesNotMatch(textOf(tree), /正在删除/)
+  react.runEffects()
+  await sleep(10)
+
+  assert.ok(resolveDelete)
+  resolveDelete()
+  await deleting
+  await sleep(10)
+  tree = react.render(panel)
+  assert.doesNotMatch(textOf(tree), /已删除/)
+})
+
+test('切换实例后，旧实例的慢响应不能覆盖新实例工作流', async () => {
+  const pending = new Map()
+  const calls = []
+  const response = (value) => ({
+    ok: true,
+    status: 200,
+    async json() { return value },
+  })
+  const fetchImpl = async (url) => {
+    const text = String(url)
+    if (text.includes('/comfyui/api/status')) {
+      return response({
+        instances: [
+          { id: 'default', name: '本机', remote: false },
+          { id: 'remote-1', name: '远程一', remote: true },
+        ],
+      })
+    }
+    if (text.includes('/comfyui/api/workflows')) {
+      const instance = new URLSearchParams(text.split('?')[1] || '').get('instance') || 'default'
+      calls.push({ instance, url: text })
+      return new Promise((resolve) => {
+        pending.set(instance, (workflows) => resolve(response({ workflows })))
+      })
+    }
+    return response({})
+  }
+
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  let tree = react.render(panel)
+  const instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  assert.ok(instanceSelect)
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+
+  assert.ok(pending.has('remote-1'), '切换实例后应请求远程实例')
+  pending.get('remote-1')([{ id: 'remote-wf', name: '远程工作流', parameters: [] }])
+  await sleep(10)
+  tree = react.render(panel)
+  assert.match(textOf(tree), /远程工作流/)
+
+  assert.ok(pending.has('default'), '旧实例请求应仍在进行')
+  pending.get('default')([{ id: 'default-wf', name: '默认工作流', parameters: [] }])
+  await sleep(10)
+  tree = react.render(panel)
+  assert.match(textOf(tree), /远程工作流/)
+  assert.doesNotMatch(textOf(tree), /默认工作流/)
+  assert.ok(calls.some((item) => item.instance === 'remote-1'))
+})
+
+test('队列卡片展示 WebSocket 进度而不是固定百分比', async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/comfyui/api/queue')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            running: [{ promptId: 'p-live', status: 'running', progress: { percent: 42, value: 8, max: 20 } }],
+            pending: [],
+          }
+        },
+      }
+    }
+    return { ok: true, status: 200, async json() { return { workflows: [], instances: [] } } }
+  }
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  let tree = react.render(panel)
+  const queueTab = buttonByText(tree, '队列')
+  queueTab.props.onClick()
+  react.render(panel)
+  const cleanup = react.runEffects()
+  await sleep(15)
+  tree = react.render(panel)
+  const text = textOf(tree)
+  assert.match(text, /42%/)
+  assert.doesNotMatch(text, /55%/)
+  for (const fn of cleanup) if (typeof fn === 'function') fn()
+})
+
+test('切换实例后，旧实例队列操作的忙碌与错误不串到新实例', async () => {
+  let rejectAction
+  const response = (value) => ({
+    ok: true,
+    status: 200,
+    async json() { return value },
+  })
+  const fetchImpl = async (url, options = {}) => {
+    const text = String(url)
+    if (text.includes('/comfyui/api/status')) {
+      return response({
+        instances: [
+          { id: 'default', name: '本机', remote: false },
+          { id: 'remote-1', name: '远程一', remote: true },
+        ],
+      })
+    }
+    if (text.includes('/comfyui/api/queue')) {
+      if (String(options.method || 'GET').toUpperCase() === 'POST') {
+        return new Promise((_resolve, reject) => {
+          rejectAction = () => reject(new Error('旧队列操作失败'))
+        })
+      }
+      const instance = new URLSearchParams(text.split('?')[1] || '').get('instance') || 'default'
+      return response(instance === 'default'
+        ? { running: [{ promptId: 'old-prompt', status: 'running' }], pending: [] }
+        : { running: [], pending: [] })
+    }
+    if (text.includes('/comfyui/api/workflows')) return response({ workflows: [] })
+    return response({})
+  }
+
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  let tree = react.render(panel)
+  const queueTab = buttonByText(tree, '队列')
+  assert.ok(queueTab)
+  queueTab.props.onClick()
+  react.render(panel)
+  const cleanups = react.runEffects()
+  await sleep(15)
+  tree = react.render(panel)
+  assert.match(textOf(tree), /old-prompt/)
+  const clearButton = buttonByText(tree, '清空')
+  assert.ok(clearButton)
+  assert.equal(clearButton.props.disabled, false)
+
+  const acting = clearButton.props.onClick()
+  tree = react.render(panel)
+  assert.equal(buttonByText(tree, '清空').props.disabled, true)
+
+  const instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  assert.ok(instanceSelect)
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  tree = react.render(panel)
+  assert.equal(buttonByText(tree, '清空').props.disabled, false, '新实例不应沿用旧实例的忙碌状态')
+  assert.doesNotMatch(textOf(tree), /old-prompt/)
+  cleanups.push(...react.runEffects())
+  await sleep(15)
+
+  assert.ok(rejectAction, '队列操作请求应已发出')
+  rejectAction()
+  await acting
+  await sleep(10)
+  tree = react.render(panel)
+  assert.doesNotMatch(textOf(tree), /旧队列操作失败/)
+  assert.equal(buttonByText(tree, '清空').props.disabled, false)
+
+  for (const fn of cleanups) if (typeof fn === 'function') fn()
 })
 
 test('资产 tab 点击缩略图打开 Lightbox，支持关闭与上一张/下一张', async () => {
@@ -275,7 +761,7 @@ test('资产 tab 点击缩略图打开 Lightbox，支持关闭与上一张/下�
         ok: true,
         status: 200,
         async json() {
-          return [{ id: 'a1', filename: 'a.png', kind: 'image', width: 800, height: 600, bytes: 1234, createdAt: '2026-01-01T00:00:00.000Z' }]
+          return [{ id: 'a1', instance: 'remote-1', filename: 'a.png', kind: 'image', width: 800, height: 600, bytes: 1234, createdAt: '2026-01-01T00:00:00.000Z' }]
         },
       }
     }
@@ -306,6 +792,7 @@ test('资产 tab 点击缩略图打开 Lightbox，支持关闭与上一张/下�
   tree = react.render(panel)
   const thumb = findNodes(tree, (node) => node.type === 'img' && String(node.props.src || '').includes('/comfyui/media'))[0]
   assert.ok(thumb, '应渲染资产缩略图')
+  assert.match(thumb.props.src, /instance=remote-1/)
   thumb.props.onClick()
   tree = react.render(panel)
   const dialog = findNodes(tree, (node) => node.props && node.props.role === 'dialog' && node.props['aria-label'] === '资产预览')[0]
@@ -322,6 +809,94 @@ test('资产 tab 点击缩略图打开 Lightbox，支持关闭与上一张/下�
   removeButton.props.onClick()
   tree = react.render(panel)
   assert.equal(findNodes(tree, (node) => node.type === 'img' && String(node.props.src || '').includes('/comfyui/media')).length, 0)
+})
+
+test('资产删除失败后切换实例，旧实例错误与刷新不覆盖新实例资产', async () => {
+  let rejectDelete
+  const assetRequests = []
+  const response = (value) => ({
+    ok: true,
+    status: 200,
+    async json() { return value },
+  })
+  const fetchImpl = async (url) => {
+    const text = String(url)
+    if (text.includes('/comfyui/api/status')) {
+      return response({
+        instances: [
+          { id: 'default', name: '本机', remote: false },
+          { id: 'remote-1', name: '远程一', remote: true },
+        ],
+      })
+    }
+    if (text.includes('/comfyui/api/assets/delete')) {
+      return new Promise((_resolve, reject) => {
+        rejectDelete = () => reject(new Error('删除请求失败'))
+      })
+    }
+    if (text.includes('/comfyui/api/assets')) {
+      const instance = new URLSearchParams(text.split('?')[1] || '').get('instance') || 'default'
+      assetRequests.push(instance)
+      return response([{
+        id: `${instance}-asset`,
+        instance,
+        filename: `${instance}.png`,
+        kind: 'image',
+        width: 640,
+        height: 480,
+        bytes: 1024,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }])
+    }
+    if (text.includes('/comfyui/api/queue')) return response({ running: [], pending: [] })
+    return response({ workflows: [] })
+  }
+
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  let tree = react.render(panel)
+  const assetsTab = buttonByText(tree, '资产')
+  assert.ok(assetsTab)
+  assetsTab.props.onClick()
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+
+  tree = react.render(panel)
+  const removeButton = buttonByText(tree, '删除索引')
+  assert.ok(removeButton)
+  const deleting = removeButton.props.onClick()
+  tree = react.render(panel)
+  const instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  assert.ok(instanceSelect)
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+
+  assert.ok(rejectDelete, '删除请求应已发出')
+  rejectDelete()
+  await deleting
+  await sleep(10)
+  tree = react.render(panel)
+  const text = textOf(tree)
+  assert.match(text, /remote-1\.png/)
+  assert.doesNotMatch(text, /default\.png/)
+  assert.doesNotMatch(text, /删除失败/)
+  assert.equal(assetRequests.filter((item) => item === 'default').length, 1)
 })
 
 test('技能 tab 加载 SKILL.md 并保存 append=false', async () => {
@@ -366,6 +941,82 @@ test('技能 tab 加载 SKILL.md 并保存 append=false', async () => {
   assert.ok(writeCall)
   assert.equal(writeCall.method, 'POST')
   assert.equal(JSON.parse(writeCall.body).append, false)
+})
+
+test('切换实例后技能加载会重新发起，旧响应不会覆盖或卡住加载', async () => {
+  const pendingSkills = []
+  const response = (value) => ({
+    ok: true,
+    status: 200,
+    async json() { return value },
+  })
+  const fetchImpl = async (url) => {
+    const text = String(url)
+    if (text.includes('/comfyui/api/status')) {
+      return response({
+        instances: [
+          { id: 'default', name: '本机', remote: false },
+          { id: 'remote-1', name: '远程一', remote: true },
+        ],
+      })
+    }
+    if (text.includes('/comfyui/api/skills/read')) return response({ path: 'SKILL.md', content: '# Remote' })
+    if (text.includes('/comfyui/api/skills')) {
+      return new Promise((resolve) => {
+        pendingSkills.push((skills) => resolve(response(skills)))
+      })
+    }
+    if (text.includes('/comfyui/api/queue')) return response({ running: [], pending: [] })
+    return response({ workflows: [] })
+  }
+
+  const { entry, createReact } = loadClient(fetchImpl)
+  const react = createReact()
+  const module = entry.factory(() => react.React)
+  let panel
+  module.apply({
+    slots: {
+      inject(_name, callback) { return callback() },
+      register(config, component) { if (config.name === 'shell.overlay') panel = component },
+    },
+    remote: { settings: {} },
+  })
+
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  let tree = react.render(panel)
+  const skillsTab = buttonByText(tree, '技能')
+  assert.ok(skillsTab)
+  skillsTab.props.onClick()
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  assert.equal(pendingSkills.length, 1)
+
+  tree = react.render(panel)
+  const instanceSelect = findNodes(tree, (node) => node.type === 'select' && node.props['aria-label'] === 'ComfyUI 实例')[0]
+  assert.ok(instanceSelect)
+  instanceSelect.props.onChange({ target: { value: 'remote-1' } })
+  react.render(panel)
+  react.runEffects()
+  await sleep(10)
+  assert.equal(pendingSkills.length, 2, '切换实例后应重新发起技能加载')
+
+  pendingSkills[1]([{ workflowId: 'wf-remote', name: 'Remote Skill' }])
+  await sleep(15)
+  tree = react.render(panel)
+  let editor = findNodes(tree, (node) => node.type === 'textarea')[0]
+  assert.ok(editor)
+  assert.equal(editor.props.value, '# Remote')
+  assert.match(textOf(tree), /wf-remote/)
+
+  pendingSkills[0]([{ workflowId: 'wf-default', name: 'Default Skill' }])
+  await sleep(15)
+  tree = react.render(panel)
+  editor = findNodes(tree, (node) => node.type === 'textarea')[0]
+  assert.equal(editor.props.value, '# Remote')
+  assert.doesNotMatch(textOf(tree), /wf-default/)
 })
 
 test('client bundle 加载与面板渲染不产生 console.error', async () => {

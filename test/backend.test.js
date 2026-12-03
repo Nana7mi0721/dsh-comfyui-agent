@@ -64,6 +64,12 @@ test('远程实例 allowRemote=true 时请求可发出并带实例配置', async
     assert.equal(calls[0].url, 'https://comfy.example.com/object_info')
     assert.equal(calls[0].init.headers.Authorization, 'Bearer remote-key')
     assert.equal(client.instanceId, 'remote')
+    assert.deepEqual(client.comfyuiDirs, [])
+    assert.equal(client.outputDir, '')
+    assert.equal(client.inputDir, '')
+    assert.equal(client.tempDir, '')
+    assert.equal(client.workflowsDir, '')
+    assert.equal(client.localPathOf({ filename: 'x.png', type: 'output' }), '')
   } finally {
     globalThis.fetch = previousFetch
   }
@@ -106,8 +112,8 @@ test('BackendManager.list 返回默认实例与命名实例元数据', () => {
   assert.equal(list[1].id, 'remote')
   assert.equal(list[1].remote, true)
   assert.equal(list[1].allowRemote, true)
-  // 没有实例级 key 时回退全局 apiKey，因此 hasApiKey 仍为 true。
-  assert.equal(list[1].hasApiKey, true)
+  // 命名实例不继承默认实例的密钥；未配置实例 key 时必须为空。
+  assert.equal(list[1].hasApiKey, false)
 })
 
 test('BackendManager.client 是动态默认客户端代理', () => {

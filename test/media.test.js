@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Writable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import {
   createMediaHandler,
   isSafeMediaQuery,
@@ -84,6 +84,21 @@ test('GET 本机文件支持 Range 206，HEAD 无 body', async () => {
   })
 })
 
+test('SVG 媒体响应带 nosniff、CSP sandbox 与 attachment', async () => {
+  await withTempFile(async (filePath) => {
+    const handler = createMediaHandler({
+      client: { localPathOf: () => filePath, fetchMedia: async () => Buffer.alloc(0) },
+      assets: assetsWith(async () => true),
+    })
+    const res = new MockResponse()
+    await handler(request('GET', '/comfyui/media?file=evil.svg&subfolder=&type=output'), res)
+    assert.equal(res.statusCode, 200)
+    assert.equal(res.headers['X-Content-Type-Options'], 'nosniff')
+    assert.match(res.headers['Content-Security-Policy'], /sandbox/)
+    assert.equal(res.headers['Content-Disposition'], 'attachment')
+  })
+})
+
 test('本机不可用时回退 fetchMedia，并支持后缀 Range', async () => {
   const fetched = []
   const handler = createMediaHandler({
@@ -102,6 +117,120 @@ test('本机不可用时回退 fetchMedia，并支持后缀 Range', async () => 
   assert.equal(res.headers['Content-Range'], 'bytes 7-9/10')
   assert.equal(res.body.toString(), 'hij')
   assert.deepEqual(fetched[0], { filename: 'video.mp4', subfolder: '', type: 'temp' })
+})
+
+test('远端媒体优先流式转发 Range 与 206 响应', async () => {
+  const calls = []
+  const handler = createMediaHandler({
+    client: {
+      localPathOf: () => undefined,
+      async streamMedia(file, options) {
+        calls.push({ file, options })
+        return new Response(Readable.toWeb(Readable.from(Buffer.from('2345'))), {
+          status: 206,
+          headers: {
+            'content-range': 'bytes 2-5/10',
+            'content-length': '4',
+          },
+        })
+      },
+    },
+    assets: assetsWith(async () => true),
+  })
+  const res = new MockResponse()
+  await handler(request('GET', '/comfyui/media?file=video.mp4&type=output', { range: 'bytes=2-5' }), res)
+  assert.equal(res.statusCode, 206)
+  assert.equal(res.headers['Content-Range'], 'bytes 2-5/10')
+  assert.equal(res.headers['Content-Length'], '4')
+  assert.equal(res.body.toString(), '2345')
+  assert.deepEqual(calls, [{
+    file: { filename: 'video.mp4', subfolder: '', type: 'output' },
+    options: { range: 'bytes=2-5', method: 'GET' },
+  }])
+})
+
+test('远端 HEAD 使用流式探测但不转发 body', async () => {
+  const calls = []
+  const handler = createMediaHandler({
+    client: {
+      localPathOf: () => undefined,
+      async streamMedia(file, options) {
+        calls.push({ file, options })
+        return new Response(Readable.toWeb(Readable.from(Buffer.from('ignored'))), {
+          status: 200,
+          headers: { 'content-length': '7' },
+        })
+      },
+    },
+    assets: assetsWith(async () => true),
+  })
+  const res = new MockResponse()
+  await handler(request('HEAD', '/comfyui/media?file=clip.mp4&type=output'), res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers['Content-Length'], '7')
+  assert.equal(res.body.length, 0)
+  assert.equal(calls[0].options.method, 'GET')
+})
+
+test('媒体代理按资产实例选择对应客户端', async () => {
+  const selected = []
+  const handler = createMediaHandler({
+    client(instance) {
+      selected.push(instance)
+      if (instance !== 'remote-1') throw new Error(`未知实例：${instance}`)
+      return {
+        localPathOf: () => undefined,
+        async streamMedia() {
+          return new Response('remote', { status: 200, headers: { 'content-length': '6' } })
+        },
+      }
+    },
+    assets: {
+      async find(query) {
+        if (query.instance !== 'remote-1') return undefined
+        return { filename: 'clip.mp4', subfolder: '', type: 'output', instance: 'remote-1' }
+      },
+    },
+  })
+  const res = new MockResponse()
+  await handler(request('GET', '/comfyui/media?file=clip.mp4&type=output&instance=remote-1'), res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.toString(), 'remote')
+  assert.deepEqual(selected, ['remote-1'])
+})
+
+test('媒体代理无 instance 参数时固定查默认实例，避免同名远程资产串流', async () => {
+  const selected = []
+  const queries = []
+  const handler = createMediaHandler({
+    client(instance) {
+      selected.push(instance)
+      return {
+        localPathOf: () => undefined,
+        async streamMedia() {
+          return new Response(instance, {
+            status: 200,
+            headers: { 'content-length': String(instance.length) },
+          })
+        },
+      }
+    },
+    assets: {
+      async find(query) {
+        queries.push(query)
+        if (query.instance === 'default') {
+          return { filename: 'same.png', subfolder: '', type: 'output', instance: 'default' }
+        }
+        return { filename: 'same.png', subfolder: '', type: 'output', instance: 'remote-1' }
+      },
+    },
+  })
+  const res = new MockResponse()
+  await handler(request('GET', '/comfyui/media?file=same.png&type=output'), res)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.toString(), 'default')
+  assert.deepEqual(queries, [{ filename: 'same.png', subfolder: '', type: 'output', instance: 'default' }])
+  assert.deepEqual(selected, ['default'])
 })
 
 test('405、路径穿越和白名单外文件均拒绝', async () => {

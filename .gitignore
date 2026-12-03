@@ -1,6 +1,7 @@
 # 依赖与构建产物
 node_modules/
 *.log
+dist/
 
 # 编辑器 / 系统
 .vscode/

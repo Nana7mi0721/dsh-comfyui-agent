@@ -39,7 +39,7 @@ test('AssetStore.record 写入 version:1 原子文件，并按 filename+subfolde
     assert.equal(image.width, 640)
     assert.equal(image.height, 480)
     assert.equal(image.mediaType, 'image/png')
-    assert.equal(image.url, '/comfyui/media?file=a.png&subfolder=&type=output')
+    assert.equal(image.url, '/comfyui/media?file=a.png&subfolder=&type=output&instance=default')
 
     const persisted = JSON.parse(await readFile(join(dir, 'assets.json'), 'utf8'))
     assert.equal(persisted.version, 1)
@@ -87,6 +87,24 @@ test('AssetStore.record 并发调用不会丢记录', async () => {
     assert.equal(added.flat().length, 12)
     const persisted = JSON.parse(await readFile(join(dir, 'assets.json'), 'utf8'))
     assert.equal(persisted.assets.length, 12)
+  })
+})
+
+test('AssetStore 按实例隔离同名资产并支持查找', async () => {
+  await withTempDir(async (dir) => {
+    const store = new AssetStore(dir)
+    const base = { filename: 'same.png', subfolder: '', type: 'output', bytes: 10, kind: 'image' }
+    const added = await Promise.all([
+      store.record({ instance: 'default', files: [base] }),
+      store.record({ instance: 'remote-1', files: [base] }),
+    ])
+    assert.equal(added.flat().length, 2)
+    assert.equal((await store.list()).length, 2)
+    assert.equal((await store.list({ instance: 'remote-1' })).length, 1)
+    const remote = await store.find({ filename: 'same.png', type: 'output', instance: 'remote-1' })
+    assert.equal(remote.instance, 'remote-1')
+    assert.equal(remote.filename, 'same.png')
+    assert.match(remote.url, /instance=remote-1/)
   })
 })
 

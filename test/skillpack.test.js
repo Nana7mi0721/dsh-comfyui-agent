@@ -117,6 +117,25 @@ test('skillFiles：递归列文件并跳过符号链接', async (t) => {
   }
 })
 
+test('技能文件读写拒绝符号链接', async (t) => {
+  const dataDir = await makeDataDir(t)
+  const skillDir = join(dataDir, 'skills', 'wf-link')
+  await mkdir(skillDir, { recursive: true })
+  const outside = join(dataDir, 'outside.txt')
+  await writeFile(outside, 'outside\n')
+  try {
+    await symlink(outside, join(skillDir, 'SKILL.md'))
+  } catch (error) {
+    if (error?.code === 'EPERM' || error?.code === 'EACCES') return
+    throw error
+  }
+  await assert.rejects(readSkillFile(dataDir, 'wf-link'), /符号链接/)
+  await assert.rejects(writeSkillFile(dataDir, 'wf-link', 'SKILL.md', 'x'), /符号链接/)
+  await assert.rejects(appendSkillFile(dataDir, 'wf-link', 'SKILL.md', 'x'), /符号链接/)
+  await assert.rejects(ensureSkill(dataDir, 'wf-link'), /符号链接/)
+  assert.equal(await readFile(outside, 'utf8'), 'outside\n')
+})
+
 test('deleteSkillFile：只删文件，目录与缺失文件报错', async (t) => {
   const dataDir = await makeDataDir(t)
   await writeSkillFile(dataDir, 'wf-5', 'sub/a.md', 'x')

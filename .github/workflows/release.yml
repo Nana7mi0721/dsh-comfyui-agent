@@ -1,0 +1,52 @@
+name: Release package
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npm run build:client -- --check
+      - run: npm test
+      - name: Pack and inspect
+        run: |
+          mkdir -p dist
+          npm pack --pack-destination dist
+          archive="$(ls dist/*.tgz)"
+          if tar -tzf "$archive" | grep -Eq '(^|/)(test|review|node_modules|temp)/'; then
+            echo "package contains development files" >&2
+            exit 1
+          fi
+          if tar -xOzf "$archive" package/cordis.patch.yml | grep -Fq 'E:\ComfyUI\ComfyUI'; then
+            echo "package contains a hard-coded local ComfyUI path" >&2
+            exit 1
+          fi
+          tar -tzf "$archive" | grep -Fx 'package/lib/client.js' >/dev/null
+          tar -tzf "$archive" | grep -Fx 'package/lib/client/settings.js' >/dev/null
+          tar -tzf "$archive" | grep -Fx 'package/lib/client/panel.js' >/dev/null
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-comfyui-agent-package
+          path: dist/*.tgz
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.tgz
+          generate_release_notes: true

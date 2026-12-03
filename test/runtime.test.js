@@ -174,7 +174,7 @@ test('cancel 运行中的任务发 POST /interrupt', async () => {
   assert.equal(result.status, 'running')
   const post = client.calls.find((call) => call.route === '/interrupt')
   assert.equal(post.method, 'POST')
-  assert.deepEqual(post.body, {})
+  assert.deepEqual(post.body, { prompt_id: 'run-2' })
 })
 
 test('cancel 已完成的任务不发送 POST', async () => {

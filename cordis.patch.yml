@@ -22,8 +22,8 @@
         #     allowRemote: true
         instances: []
         # 本机 ComfyUI 本体目录（可多个；含 output/ input/ user/ 的那一层）
-        comfyuiDirs:
-          - E:\ComfyUI\ComfyUI
+        # 留空时仍可通过 HTTP 连接，但无法读取本机 output/ 与画布工作流目录。
+        comfyuiDirs: []
         # 工作流库与资产索引目录；留空 = $DSH_HOME/data/dsh-comfyui-agent
         dataDir: ''
         # 留空 = 自动用 <comfyuiDirs[0]>/user/default/workflows
@@ -35,5 +35,7 @@
         pollIntervalMs: 1000
         toolTimeoutMs: 2400000
         maxInlineImages: 4
+        maxUploadBytes: 52428800
+        # 是否允许向 ComfyUI input 上传文件（手动上传、@last 同步等）
         allowUpload: true
         uploadRoots: []

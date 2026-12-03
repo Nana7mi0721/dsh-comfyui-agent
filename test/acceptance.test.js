@@ -636,13 +636,13 @@ test('验收：comfyui_queue list/cancel/clear 对真实空 body 200 的请求�
     assert.deepEqual(requests.map((entry) => `${entry.method} ${entry.url}`), ['GET /queue', 'POST /queue'])
     assert.deepEqual(JSON.parse(requests[1].body), { delete: ['pend-1'] })
 
-    // cancel 运行中：GET /queue 定位 → POST /interrupt {}（空 200 不能报错）。
+    // cancel 运行中：GET /queue 定位 → POST /interrupt {prompt_id}（空 200 不能报错）。
     requests.length = 0
     const cancelledRunning = await queue.execute({ action: 'cancel', promptId: 'run-1' }, {})
     assert.equal(cancelledRunning.status, 'running')
     assert.equal(cancelledRunning.cancelled, true)
     assert.deepEqual(requests.map((entry) => `${entry.method} ${entry.url}`), ['GET /queue', 'POST /interrupt'])
-    assert.deepEqual(JSON.parse(requests[1].body), {})
+    assert.deepEqual(JSON.parse(requests[1].body), { prompt_id: 'run-1' })
 
     // clear：先 GET /queue 数等待项，再 POST /queue {clear:true}。
     requests.length = 0

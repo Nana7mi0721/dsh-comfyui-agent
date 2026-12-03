@@ -7,6 +7,7 @@ import {
   buildParameterSchema,
   describeParams,
 } from '../lib/params.js'
+import { templateByName } from '../lib/templates.js'
 
 const converted = {
   prompt: {
@@ -226,4 +227,23 @@ test('applyNamedParameters 校验 options、整数和节点存在性', () => {
     () => applyNamedParameters(converted.prompt, [{ name: 'x', nodeId: '404', inputKey: 'text', type: 'string' }], { x: 'value' }),
     /节点 404 不存在/,
   )
+})
+
+test('applyNamedParameters 拒绝越界数字与原型键名', () => {
+  const parameters = buildParameterList(converted, objectInfo)
+  assert.throws(
+    () => applyNamedParameters(converted.prompt, parameters, { steps: 999999 }),
+    /不能大于 100/,
+  )
+  const protoValues = JSON.parse('{"__proto__":1}')
+  assert.throws(
+    () => applyNamedParameters(converted.prompt, parameters, protoValues),
+    /保留键/,
+  )
+})
+
+test('templateByName 不返回 Object.prototype 上的成员', () => {
+  assert.equal(templateByName('constructor'), undefined)
+  assert.equal(templateByName('__proto__'), undefined)
+  assert.equal(templateByName('toString'), undefined)
 })
